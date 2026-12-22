@@ -181,19 +181,13 @@ def run_pipeline(
         len(failed_sources),
     )
 
-    # 4. Дешёвая фильтрация кодом и дедупликация
+    # 4. Дешёвая фильтрация кодом и дедупликация (отсеянное кодом в seen.json не пишем — проверка бесплатная)
     filter_result = filter_vacancies(
         vacancies=all_vacancies,
         seen=seen,
         config=config,
         today_utc=current_utc,
     )
-
-    # Окончательно отсеянные кодом вакансии записываем в seen.json.
-    if filter_result.definitively_rejected_hashes:
-        added_rejected = mark_seen(seen, filter_result.definitively_rejected_hashes, first_seen_date=today_iso)
-        if added_rejected:
-            save_seen(seen, seen_path)
 
     # 5. Пакетная оценка через Gemini
     suitable_vacancies: list[Vacancy] = []
