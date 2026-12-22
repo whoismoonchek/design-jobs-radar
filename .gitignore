@@ -1,0 +1,26 @@
+# Список файлов и папок, которые не должны попадать в Git-репозиторий.
+# Секреты из .env, кэш Python и локальные окружения исключены.
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# Tests & IDE & OS
+.pytest_cache/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
