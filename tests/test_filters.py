@@ -508,6 +508,54 @@ class TestFilters(unittest.TestCase):
         self.assertEqual((parsed.year, parsed.month, parsed.day), (2025, 3, 15))
         self.assertTrue(is_text_obviously_old("Deadline: 15/03/2025", today=self.today.date()))
 
+    # --- Новые дизайнерские названия (graficzka/graficzki, Junior Designer/Designer) vs UX Designer ---
+
+    def test_graficzka_and_unqualified_designer_pass_while_ux_designer_rejected(self) -> None:
+        passing_cases = [
+            ("Graficzka", "Tworzenie grafik do kampanii reklamowych."),
+            ("Szukamy graficzki do zespołu", "Praca we Wrocławiu, elastyczne godziny."),
+            ("Junior Designer", "Tworzenie banerów i materiałów marketingowych w Canva."),
+            ("Designer", "Social media, plakaty oraz identyfikacja wizualna marki."),
+        ]
+        for title, desc in passing_cases:
+            vac = Vacancy(
+                title=title,
+                company="Studio Kreacji",
+                location="Wrocław",
+                url="https://studio.pl/kariera/1",
+                source="tavily",
+                description=desc,
+            )
+            ok, reason, _ = check_role_and_level(vac, self.config)
+            self.assertTrue(ok, msg=f"Should accept '{title}' / '{desc}', rejected with {reason}")
+
+        # Designer без графических/маркетинговых признаков -> отсеян
+        v_empty_designer = Vacancy(
+            title="Designer",
+            company="Firma",
+            location="Wrocław",
+            url="https://firma.pl/kariera/2",
+            source="tavily",
+            description="Obsługa zapytań i kontakt telefoniczny z klientami.",
+        )
+        ok_empty, reason_empty, _ = check_role_and_level(v_empty_designer, self.config)
+        self.assertFalse(ok_empty)
+        self.assertEqual(reason_empty, "not_graphic_design")
+
+        # Исключения UX/UI, product, wnętrz остаются главнее даже при наличии Canva / banery / social media
+        for bad_title in ("UX Designer", "Junior UX Designer", "Product Designer", "Designer wnętrz"):
+            vac_bad = Vacancy(
+                title=bad_title,
+                company="Studio Bad",
+                location="Wrocław",
+                url="https://studio.pl/kariera/bad",
+                source="tavily",
+                description="Banery, social media, materiały marketingowe, plakaty, identyfikacja wizualna, Canva.",
+            )
+            ok_bad, reason_bad, _ = check_role_and_level(vac_bad, self.config)
+            self.assertFalse(ok_bad, msg=f"Should reject excluded role '{bad_title}'")
+            self.assertEqual(reason_bad, "excluded_role")
+
 
 if __name__ == "__main__":
     unittest.main()
