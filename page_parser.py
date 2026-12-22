@@ -29,6 +29,7 @@ from models import SourceCandidate, Vacancy, clean_whitespace
 from sources import host_matches_excluded, normalize_http_url, parse_iso_date, strip_html
 
 logger = logging.getLogger("design_jobs_radar")
+logging.getLogger("trafilatura").setLevel(logging.ERROR)
 
 USER_AGENT = "DesignJobsRadar/1.0 (+https://github.com/whoismoonchek/design-jobs-radar)"
 REQUEST_HEADERS = {

@@ -43,9 +43,9 @@ logging.basicConfig(
     datefmt="%Y-%m-%d %H:%M:%S",
 )
 logger = logging.getLogger("design_jobs_radar")
-logging.getLogger("httpx").setLevel(logging.WARNING)
+for _noisy_logger in ("trafilatura", "httpx2", "httpx", "google_genai"):
+    logging.getLogger(_noisy_logger).setLevel(logging.ERROR)
 logging.getLogger("urllib3").setLevel(logging.WARNING)
-logging.getLogger("trafilatura").setLevel(logging.WARNING)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
