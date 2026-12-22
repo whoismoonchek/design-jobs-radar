@@ -92,7 +92,7 @@ _EXCLUDE_ROLE_DESC_RE = re.compile(
 _EXCLUDE_SENIORITY_RE = re.compile(
     r"\b("
     r"senior|sr\.?\s+(?:graphic|grafik|designer|projektant)|"
-    r"starszy\s+(?:grafik|projektant|designer)|"
+    r"starsz[ay]\s+(?:grafik|graficzk\w*|projektant|designer)|"
     r"g[łl][oó]wny\s+(?:grafik|projektant)|"
     r"lead|team\s+lead|design\s+lead|"
     r"art\s+director|dyrektor\s+artystyczny|"
@@ -126,6 +126,7 @@ _SCHEDULE_GRAFIK_RE = re.compile(
 _DESIGN_TITLE_RE = re.compile(
     r"(?:"
     r"\bgrafik(?:a|iem|owi|u)?\b|"
+    r"\bgraficzk(?:a|i|[eę]|ą|o)\b|\bgraficzce\b|"
     r"\bgraphic\s+design\w*\b|"
     r"\bprojektant\w*\s+graf\w*\b|"
     r"\bsocial\s+media\s+design\w*\b|"
@@ -135,6 +136,28 @@ _DESIGN_TITLE_RE = re.compile(
     r"\bdigital\s+design\w*\b|"
     r"\boperator\s+dtp\b|\bdtp\b|"
     r"\bsk[łl]ad\w*\s+komputer\w*\b"
+    r")",
+    re.I,
+)
+
+# Общее название "Junior Designer" или "Designer" без уточнения специализации
+_GENERIC_DESIGNER_TITLE_RE = re.compile(
+    r"(?<!\bux\s)(?<!\bui\s)(?<!\bproduct\s)(?<!\binterior\s)(?<!\bfashion\s)"
+    r"(?<!\bgame\s)(?<!\bsound\s)(?<!\bindustrial\s)(?<!\bmechanical\s)(?<!\belectrical\s)"
+    r"(?<!\bcad\s)(?<!\bpcb\s)(?<!\bhardware\s)(?<!\blevel\s)"
+    r"\b(?:junior\s+|m[łl]odsz\w*\s+|sta[zż]\w*\s+)?designer\b",
+    re.I,
+)
+
+# Дополнительные признаки графического дизайна в описании для общих названий "Junior Designer" / "Designer"
+_GENERIC_DESIGNER_DESC_RE = re.compile(
+    r"(?:"
+    r"\bbaner\w*\b|\bbanner\w*\b|"
+    r"\bsocial\s+media\b|"
+    r"\bmateria[łl]\w*\s+marketingow\w*\b|"
+    r"\bplakat\w*\b|\bposter\w*\b|"
+    r"\bidentyfikacj\w*\s+wizualn\w*\b|"
+    r"\bcanv(?:a|y|ie|[eę])\b"
     r")",
     re.I,
 )
@@ -467,12 +490,18 @@ def strip_schedule_grafik_phrases(text: str) -> str:
 
 
 def has_graphic_design_relevance(title: str, description: str) -> bool:
-    """Проверяет, есть ли дизайнерская роль в названии ИЛИ явные признаки дизайна в описании."""
+    """Проверяет дизайнерскую роль в названии (включая graficzka/graficzki), явные признаки дизайна в описании
+    либо общее название Junior Designer / Designer при наличии маркетингово-графических задач в описании.
+    """
     clean_title = strip_schedule_grafik_phrases(title)
     if _DESIGN_TITLE_RE.search(clean_title):
         return True
     clean_desc = strip_schedule_grafik_phrases(description)
-    return bool(_DESIGN_DESC_EXPLICIT_RE.search(clean_desc))
+    if _DESIGN_DESC_EXPLICIT_RE.search(clean_desc):
+        return True
+    if _GENERIC_DESIGNER_TITLE_RE.search(clean_title) and _GENERIC_DESIGNER_DESC_RE.search(clean_desc):
+        return True
+    return False
 
 
 def check_role_and_level(vacancy: Vacancy, config: dict[str, Any]) -> tuple[bool, str | None, bool]:
