@@ -1,5 +1,5 @@
-"""Пакетная оценка вакансий через Gemini (google-genai) со строгим JSON-ответом, повторами и защитой от инъекций.
-Отправляет пачки по 15 вакансий (max_output_tokens=32000), при обрезанном JSON делит пачку пополам и ограничивает все обращения 12 вызовами.
+"""Пакетная оценка вакансий через Gemini (google-genai) со строгим JSON-ответом, запасными моделями и защитой от инъекций.
+Отправляет пачки по 10 вакансий (таймаут 180 с, max_output_tokens=32000), делит пачку при битом JSON и ограничивает обращения (18 всего, 12 на модель).
 """
 
 from __future__ import annotations
@@ -30,39 +30,65 @@ from models import EvaluationResult, Vacancy, clean_whitespace, sanitize_log_tex
 logger = logging.getLogger("design_jobs_radar")
 
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
-DEFAULT_BATCH_SIZE = 15
-DEFAULT_MAX_REQUESTS = 8
-DEFAULT_MAX_TOTAL_CALLS = 12
+DEFAULT_FALLBACK_MODELS: tuple[str, ...] = (
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+)
+DEFAULT_BATCH_SIZE = 10
+DEFAULT_MAX_REQUESTS = 12
+DEFAULT_MAX_TOTAL_CALLS = 18
+DEFAULT_MAX_CALLS_PER_MODEL = 12
+DEFAULT_ATTEMPTS_PER_MODEL = 3
 DEFAULT_MAX_OUTPUT_TOKENS = 32000
 DEFAULT_REQUEST_TIMEOUT_MS = 180000
 DEFAULT_MIN_SCORE = 6
 MAX_DESC_CHARS_PER_VACANCY = 1800
-RETRY_DELAYS_SECONDS = (5, 15, 30, 60)
+RETRY_DELAYS_SECONDS = (20, 60)
 
 
 class GeminiDailyQuotaError(RuntimeError):
-    """Исключение при исчерпании дневной квоты Gemini API (429 / RESOURCE_EXHAUSTED)."""
+    """Исключение при исчерпании дневной квоты конкретной модели Gemini (429 / RESOURCE_EXHAUSTED)."""
+
+
+class GeminiModelNotFoundError(RuntimeError):
+    """Исключение, когда выбранная модель Gemini не найдена (HTTP 404 / NOT_FOUND)."""
+
+
+class GeminiModelBudgetExhaustedError(RuntimeError):
+    """Исключение при достижении лимита обращений на одну модель Gemini (12 за запуск)."""
 
 
 class GeminiCallBudgetExhaustedError(RuntimeError):
-    """Исключение при достижении лимита обращений к Gemini за один запуск."""
+    """Исключение при достижении общего лимита обращений к Gemini за один запуск (18 за запуск)."""
 
 
 @dataclass
 class GeminiCallBudget:
-    """Счётчик всех обращений к Gemini API за запуск (включая повторы и разбитые пачки)."""
+    """Счётчик всех обращений к Gemini API за запуск: не больше 18 всего и не больше 12 на одну модель."""
 
     max_calls: int = DEFAULT_MAX_TOTAL_CALLS
+    max_calls_per_model: int = DEFAULT_MAX_CALLS_PER_MODEL
     used_calls: int = 0
+    calls_by_model: dict[str, int] = field(default_factory=dict)
 
     def remaining(self) -> int:
         return max(0, self.max_calls - self.used_calls)
 
-    def consume(self) -> bool:
+    def remaining_for_model(self, model: str) -> int:
+        if not model:
+            return self.remaining()
+        model_left = max(0, self.max_calls_per_model - self.calls_by_model.get(model, 0))
+        return min(self.remaining(), model_left)
+
+    def consume(self, model: str = "") -> None:
         if self.used_calls >= self.max_calls:
-            return False
+            raise GeminiCallBudgetExhaustedError("Gemini per-run total call budget exhausted")
+        if model and self.calls_by_model.get(model, 0) >= self.max_calls_per_model:
+            raise GeminiModelBudgetExhaustedError(f"Gemini per-model call budget exhausted for {model}")
         self.used_calls += 1
-        return True
+        if model:
+            self.calls_by_model[model] = self.calls_by_model.get(model, 0) + 1
 
 
 @dataclass
@@ -71,10 +97,14 @@ class AIEvaluationBatchResult:
 
     suitable: list[Vacancy] = field(default_factory=list)
     rejected_hashes: set[str] = field(default_factory=set)
+    unevaluated_vacancies: list[Vacancy] = field(default_factory=list)
     evaluated_count: int = 0
     unevaluated_count: int = 0
     requests_used: int = 0
+    calls_by_model: dict[str, int] = field(default_factory=dict)
+    models_answered: list[str] = field(default_factory=list)
     failed: bool = False
+    all_models_unavailable: bool = False
     daily_quota_exhausted: bool = False
 
 
@@ -157,20 +187,54 @@ def is_transient_error(exc: BaseException) -> bool:
     return False
 
 
+def is_model_not_found_error(exc: BaseException) -> bool:
+    """Возвращает True, если Gemini API сообщил, что модель не найдена (404 / NOT_FOUND)."""
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if code == 404:
+        return True
+    err_str = str(exc)
+    upper = err_str.upper()
+    if "404" in err_str or "NOT_FOUND" in upper:
+        return True
+    return "model" in err_str.lower() and "not found" in err_str.lower()
+
+
+def build_model_chain(primary_model: str, config: dict[str, Any] | None = None) -> list[str]:
+    """Строит упорядоченный список моделей без дублей: сначала GEMINI_MODEL, затем запасные из config.json."""
+    gemini_cfg = (config or {}).get("gemini") or {}
+    raw_fallbacks = gemini_cfg.get("fallback_models")
+    if isinstance(raw_fallbacks, list) and raw_fallbacks:
+        fallbacks = [str(m).strip() for m in raw_fallbacks if str(m).strip()]
+    else:
+        fallbacks = list(DEFAULT_FALLBACK_MODELS)
+
+    chain: list[str] = []
+    first = (primary_model or "").strip()
+    if first:
+        chain.append(first)
+    for item in fallbacks:
+        if item not in chain:
+            chain.append(item)
+    return chain or [DEFAULT_GEMINI_MODEL]
+
+
 def generate_with_retry(
     client: Any,
     model: str,
     contents: Any,
     config: types.GenerateContentConfig,
-    max_attempts: int = 5,
+    max_attempts: int = DEFAULT_ATTEMPTS_PER_MODEL,
     sleep_fn: Any = time.sleep,
     budget: GeminiCallBudget | None = None,
+    retry_delays: tuple[int, ...] | list[int] = RETRY_DELAYS_SECONDS,
 ) -> Any:
-    """Вызывает Gemini с бэкоффом при 503/500/504, httpx2.TransportError и минутном 429; сразу прерывает при дневном 429."""
+    """Вызывает одну модель Gemini до max_attempts раз (паузы 20 и 60 с); при дневном 429 или 404 сразу прерывает."""
     last_exc: Exception | None = None
+    delays = tuple(retry_delays) if retry_delays else RETRY_DELAYS_SECONDS
+
     for attempt in range(1, max_attempts + 1):
-        if budget is not None and not budget.consume():
-            raise GeminiCallBudgetExhaustedError("Gemini per-run call budget exhausted")
+        if budget is not None:
+            budget.consume(model)
         try:
             return client.models.generate_content(
                 model=model,
@@ -181,16 +245,26 @@ def generate_with_retry(
             last_exc = exc
             err_str = str(exc)
             if is_daily_quota_error(err_str):
-                logger.error("Дневная квота Gemini исчерпана, повтори после сброса")
-                raise GeminiDailyQuotaError("Gemini daily quota exhausted") from exc
+                logger.warning("Дневная квота модели Gemini (%s) исчерпана.", model)
+                raise GeminiDailyQuotaError(f"Gemini daily quota exhausted for {model}") from exc
+
+            if is_model_not_found_error(exc):
+                logger.warning("Модель Gemini (%s) не найдена (404).", model)
+                raise GeminiModelNotFoundError(f"Gemini model not found: {model}") from exc
 
             if not is_transient_error(exc) or attempt >= max_attempts:
                 raise
-            if budget is not None and budget.remaining() <= 0:
-                raise GeminiCallBudgetExhaustedError("Gemini per-run call budget exhausted during retry") from exc
-            wait_sec = RETRY_DELAYS_SECONDS[min(attempt - 1, len(RETRY_DELAYS_SECONDS) - 1)]
+            if budget is not None:
+                if budget.remaining() <= 0:
+                    raise GeminiCallBudgetExhaustedError("Gemini per-run total call budget exhausted during retry") from exc
+                if budget.remaining_for_model(model) <= 0:
+                    raise GeminiModelBudgetExhaustedError(
+                        f"Gemini per-model call budget exhausted for {model} during retry"
+                    ) from exc
+            wait_sec = delays[min(attempt - 1, len(delays) - 1)]
             logger.warning(
-                "Gemini transient error on attempt %d/%d (%s). Retrying in %ds...",
+                "Gemini transient error on model=%s attempt %d/%d (%s). Retrying in %ds...",
+                model,
                 attempt,
                 max_attempts,
                 type(exc).__name__,
@@ -374,7 +448,7 @@ def evaluate_vacancies(
     client: Any | None = None,
     sleep_fn: Any = time.sleep,
 ) -> AIEvaluationBatchResult:
-    """Оценивает вакансии в Gemini пачками по 15 штук (max 12 всех вызовов за запуск) и делит пачку при битом JSON."""
+    """Оценивает вакансии пачками по 10 штук с цепочкой запасных моделей (18 вызовов всего, <=12 на модель)."""
     batch_result = AIEvaluationBatchResult()
     if not vacancies:
         return batch_result
@@ -383,11 +457,21 @@ def evaluate_vacancies(
     batch_size = max(1, int(limits.get("gemini_batch_size") or DEFAULT_BATCH_SIZE))
     max_planned_batches = max(1, int(limits.get("max_gemini_requests") or DEFAULT_MAX_REQUESTS))
     max_total_calls = max(1, int(limits.get("max_gemini_total_calls") or DEFAULT_MAX_TOTAL_CALLS))
+    max_calls_per_model = max(1, int(limits.get("max_gemini_calls_per_model") or DEFAULT_MAX_CALLS_PER_MODEL))
+    attempts_per_model = max(1, int(limits.get("gemini_attempts_per_model") or DEFAULT_ATTEMPTS_PER_MODEL))
+    raw_delays = limits.get("gemini_retry_delays_seconds")
+    retry_delays = (
+        tuple(int(x) for x in raw_delays)
+        if isinstance(raw_delays, list) and raw_delays
+        else RETRY_DELAYS_SECONDS
+    )
     min_score = int(limits.get("min_gemini_score") or DEFAULT_MIN_SCORE)
+
+    model_chain = build_model_chain(primary_model=model, config=config)
 
     max_items = batch_size * max_planned_batches
     to_evaluate = vacancies[:max_items]
-    batch_result.unevaluated_count = max(0, len(vacancies) - len(to_evaluate))
+    overflow_vacancies = list(vacancies[max_items:])
 
     timeout_ms = max(1000, int(limits.get("gemini_timeout_ms") or DEFAULT_REQUEST_TIMEOUT_MS))
     http_options = types.HttpOptions(timeout=timeout_ms)
@@ -401,72 +485,139 @@ def evaluate_vacancies(
         http_options=http_options,
     )
 
-    budget = GeminiCallBudget(max_calls=max_total_calls)
+    budget = GeminiCallBudget(max_calls=max_total_calls, max_calls_per_model=max_calls_per_model)
     work_queue: deque[list[tuple[int, Vacancy]]] = deque()
     for start in range(0, len(to_evaluate), batch_size):
         chunk = to_evaluate[start : start + batch_size]
         work_queue.append([(start + offset + 1, vac) for offset, vac in enumerate(chunk)])
 
     logger.info(
-        "Starting Gemini evaluation: candidates=%d, planned_batches=%d (max_total_calls=%d, model=%s).",
+        "Starting Gemini evaluation: candidates=%d, planned_batches=%d, batch_size=%d, "
+        "models=%s, limits=(total=%d, per_model=%d).",
         len(to_evaluate),
         len(work_queue),
+        batch_size,
+        ",".join(model_chain),
         max_total_calls,
-        model,
+        max_calls_per_model,
     )
 
-    def _count_queued_items() -> int:
-        return sum(len(q) for q in work_queue)
+    active_model_idx = 0
+    disabled_models: set[str] = set()
+    daily_quota_models: set[str] = set()
+    unevaluated_list: list[Vacancy] = []
+
+    def _collect_remaining_from_queue() -> list[Vacancy]:
+        items: list[Vacancy] = []
+        while work_queue:
+            for _, v in work_queue.popleft():
+                items.append(v)
+        return items
 
     while work_queue:
         if budget.remaining() <= 0:
-            left = _count_queued_items()
-            batch_result.unevaluated_count += left
+            left_items = _collect_remaining_from_queue()
+            unevaluated_list.extend(left_items)
             logger.warning(
-                "Gemini per-run call limit (%d) reached; %d candidate(s) deferred to next run.",
+                "Gemini per-run total call limit (%d) reached; %d candidate(s) deferred to next run.",
                 max_total_calls,
-                left,
+                len(left_items),
             )
-            if batch_result.evaluated_count == 0:
-                batch_result.failed = True
             break
 
         indexed_chunk = work_queue.popleft()
         id_to_vacancy = {item_id: vac for item_id, vac in indexed_chunk}
         prompt = build_batch_prompt(indexed_chunk, config=config)
 
-        try:
-            response = generate_with_retry(
-                client=ai_client,
-                model=model,
-                contents=prompt,
-                config=gen_config,
-                sleep_fn=sleep_fn,
-                budget=budget,
-            )
-        except GeminiDailyQuotaError:
-            batch_result.failed = True
-            batch_result.daily_quota_exhausted = True
-            batch_result.unevaluated_count += len(indexed_chunk) + _count_queued_items()
-            break
-        except GeminiCallBudgetExhaustedError:
-            batch_result.unevaluated_count += len(indexed_chunk) + _count_queued_items()
-            logger.warning(
-                "Gemini call limit (%d) reached during retries; remaining candidates stay unseen.",
-                max_total_calls,
-            )
-            if batch_result.evaluated_count == 0:
+        response: Any = None
+        answered_model: str | None = None
+        total_budget_hit = False
+
+        # Пробуем начиная с текущей рабочей модели; при отказе переключаемся на следующие в цепочке.
+        for candidate_idx in range(active_model_idx, len(model_chain)):
+            candidate_model = model_chain[candidate_idx]
+            if candidate_model in disabled_models:
+                continue
+            if budget.remaining_for_model(candidate_model) <= 0:
+                if budget.remaining() <= 0:
+                    total_budget_hit = True
+                    break
+                logger.warning(
+                    "Model %s reached per-model call limit (%d); switching to next fallback model.",
+                    candidate_model,
+                    max_calls_per_model,
+                )
+                continue
+
+            try:
+                response = generate_with_retry(
+                    client=ai_client,
+                    model=candidate_model,
+                    contents=prompt,
+                    config=gen_config,
+                    max_attempts=attempts_per_model,
+                    sleep_fn=sleep_fn,
+                    budget=budget,
+                    retry_delays=retry_delays,
+                )
+                answered_model = candidate_model
+                active_model_idx = candidate_idx
+                if candidate_model not in batch_result.models_answered:
+                    batch_result.models_answered.append(candidate_model)
+                logger.info(
+                    "Gemini batch (size=%d) answered by model=%s (total_calls=%d/%d, model_calls=%d/%d).",
+                    len(indexed_chunk),
+                    candidate_model,
+                    budget.used_calls,
+                    max_total_calls,
+                    budget.calls_by_model.get(candidate_model, 0),
+                    max_calls_per_model,
+                )
+                break
+            except GeminiDailyQuotaError:
+                disabled_models.add(candidate_model)
+                daily_quota_models.add(candidate_model)
+                logger.warning("Switching from model=%s due to daily quota exhaustion.", candidate_model)
+                continue
+            except GeminiModelNotFoundError:
+                disabled_models.add(candidate_model)
+                logger.warning("Switching from model=%s because model was not found (404).", candidate_model)
+                continue
+            except GeminiModelBudgetExhaustedError:
+                logger.warning(
+                    "Switching from model=%s after reaching per-model call limit (%d).",
+                    candidate_model,
+                    max_calls_per_model,
+                )
+                continue
+            except GeminiCallBudgetExhaustedError:
+                total_budget_hit = True
+                break
+            except Exception as exc:
+                logger.warning(
+                    "Model %s failed on batch (size=%d) after retries (%s): %s. Trying next fallback model.",
+                    candidate_model,
+                    len(indexed_chunk),
+                    type(exc).__name__,
+                    sanitize_log_text(exc)[:140],
+                )
+                continue
+
+        if response is None or answered_model is None:
+            unevaluated_list.extend(vac for _, vac in indexed_chunk)
+            unevaluated_list.extend(_collect_remaining_from_queue())
+            if not total_budget_hit:
                 batch_result.failed = True
-            break
-        except Exception as exc:
-            batch_result.failed = True
-            batch_result.unevaluated_count += len(indexed_chunk) + _count_queued_items()
-            logger.error(
-                "Gemini batch (size=%d) failed (%s): %s",
-                len(indexed_chunk),
-                type(exc).__name__,
-                sanitize_log_text(exc)[:180],
-            )
+                if batch_result.evaluated_count == 0:
+                    batch_result.all_models_unavailable = True
+                if len(daily_quota_models) == len(model_chain):
+                    batch_result.daily_quota_exhausted = True
+                logger.error("All Gemini models failed for current batch; stopping evaluation.")
+            else:
+                logger.warning(
+                    "Gemini total call limit (%d) reached; remaining candidates stay unseen.",
+                    max_total_calls,
+                )
             break
 
         # Если JSON обрезан или невалиден — не повторяем тот же запрос, а делим пачку пополам.
@@ -481,7 +632,8 @@ def evaluate_vacancies(
                 left_half = indexed_chunk[:mid]
                 right_half = indexed_chunk[mid:]
                 logger.warning(
-                    "Gemini returned invalid/truncated JSON for batch of %d; splitting into %d + %d.",
+                    "Model %s returned invalid/truncated JSON for batch of %d; splitting into %d + %d.",
+                    answered_model,
                     len(indexed_chunk),
                     len(left_half),
                     len(right_half),
@@ -489,8 +641,11 @@ def evaluate_vacancies(
                 work_queue.appendleft(right_half)
                 work_queue.appendleft(left_half)
             else:
-                batch_result.unevaluated_count += 1
-                logger.warning("Gemini returned invalid JSON for single-item batch; leaving item unseen.")
+                unevaluated_list.append(indexed_chunk[0][1])
+                logger.warning(
+                    "Model %s returned invalid JSON for single-item batch; leaving item unseen.",
+                    answered_model,
+                )
             continue
 
         seen_in_response: set[int] = set()
@@ -534,18 +689,26 @@ def evaluate_vacancies(
                 batch_result.rejected_hashes.add(vac.seen_hash)
 
         # Вакансии, которые модель случайно пропустила в ответе, НЕ помечаем в seen.
-        missing_in_batch = len(indexed_chunk) - len(seen_in_response)
-        if missing_in_batch > 0:
-            batch_result.unevaluated_count += missing_in_batch
+        for item_id, vac in indexed_chunk:
+            if item_id not in seen_in_response:
+                unevaluated_list.append(vac)
+
+    unevaluated_list.extend(overflow_vacancies)
+    batch_result.unevaluated_vacancies = unevaluated_list
+    batch_result.unevaluated_count = len(unevaluated_list)
 
     if batch_result.evaluated_count == 0 and to_evaluate:
         batch_result.failed = True
+        batch_result.all_models_unavailable = True
 
     batch_result.requests_used = budget.used_calls
+    batch_result.calls_by_model = dict(budget.calls_by_model)
     logger.info(
-        "Gemini evaluation finished: calls=%d/%d, evaluated=%d, suitable=%d, rejected=%d, unevaluated=%d, failed=%s.",
+        "Gemini evaluation finished: calls=%d/%d, models_answered=%s, evaluated=%d, "
+        "suitable=%d, rejected=%d, unevaluated=%d, failed=%s.",
         batch_result.requests_used,
         max_total_calls,
+        ",".join(batch_result.models_answered) or "none",
         batch_result.evaluated_count,
         len(batch_result.suitable),
         len(batch_result.rejected_hashes),

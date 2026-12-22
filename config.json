@@ -13,12 +13,27 @@
     "page_timeout_seconds": 15,
     "same_domain_delay_seconds": 0.5,
     "max_links_per_listing_page": 10,
-    "gemini_batch_size": 15,
-    "max_gemini_requests": 8,
-    "max_gemini_total_calls": 12,
+    "gemini_batch_size": 10,
+    "max_gemini_requests": 12,
+    "max_gemini_total_calls": 18,
+    "max_gemini_calls_per_model": 12,
+    "gemini_attempts_per_model": 3,
+    "gemini_retry_delays_seconds": [
+      20,
+      60
+    ],
+    "gemini_timeout_ms": 180000,
     "min_gemini_score": 6,
     "max_telegram_cards": 25,
+    "max_unrated_list_items": 30,
     "max_unknown_date_per_run": 5
+  },
+  "gemini": {
+    "fallback_models": [
+      "gemini-3.8-flash",
+      "gemini-3.6-flash",
+      "gemini-3.5-flash-lite"
+    ]
   },
   "geography": {
     "target_city": "Wrocław",
