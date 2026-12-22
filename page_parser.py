@@ -37,6 +37,9 @@ REQUEST_HEADERS = {
 }
 
 DEFAULT_MAX_PAGES = 100
+DEFAULT_WAVE1_MAX_PAGES = 60
+DEFAULT_WAVE2_MIN_PAGES = 40
+DEFAULT_MAX_PAGES_PER_DOMAIN_WAVE1 = 3
 DEFAULT_CONCURRENCY = 5
 DEFAULT_TIMEOUT_SECONDS = 15
 DEFAULT_SAME_DOMAIN_DELAY = 0.5
@@ -847,14 +850,103 @@ def _snippet_fallback_vacancy(candidate: SourceCandidate) -> Vacancy | None:
     )
 
 
+def _normalized_host(url: str) -> str:
+    return (urlparse(url).netloc or "").lower().split(":", 1)[0].removeprefix("www.")
+
+
+def order_wave1_candidates_round_robin(
+    candidates: list[SourceCandidate],
+    max_per_domain: int = DEFAULT_MAX_PAGES_PER_DOMAIN_WAVE1,
+) -> list[SourceCandidate]:
+    """Берёт кандидатов Tavily по кругу по запросам (1-й каждого, 2-й каждого...) с лимитом на домен."""
+    buckets: dict[str, list[SourceCandidate]] = {}
+    query_order: list[str] = []
+    for cand in candidates:
+        key = cand.query or "__default__"
+        if key not in buckets:
+            buckets[key] = []
+            query_order.append(key)
+        buckets[key].append(cand)
+
+    ordered: list[SourceCandidate] = []
+    seen_urls: set[str] = set()
+    domain_counts: dict[str, int] = {}
+
+    rank = 0
+    while True:
+        added_in_round = False
+        for key in query_order:
+            items = buckets[key]
+            if rank >= len(items):
+                continue
+            added_in_round = True
+            cand = items[rank]
+            clean_url = urldefrag(cand.url)[0].rstrip("/")
+            if clean_url in seen_urls:
+                continue
+            host = _normalized_host(cand.url)
+            if not host:
+                continue
+            if domain_counts.get(host, 0) >= max_per_domain:
+                continue
+            seen_urls.add(clean_url)
+            domain_counts[host] = domain_counts.get(host, 0) + 1
+            ordered.append(cand)
+        if not added_in_round:
+            break
+        rank += 1
+
+    return ordered
+
+
+def interleave_urls_by_domain(urls: list[str]) -> list[str]:
+    """Перемешивает ссылки из страниц-списков по кругу между доменами."""
+    buckets: dict[str, list[str]] = {}
+    domain_order: list[str] = []
+    seen_urls: set[str] = set()
+
+    for url in urls:
+        clean_url = urldefrag(url)[0].rstrip("/")
+        if clean_url in seen_urls:
+            continue
+        host = _normalized_host(url)
+        if not host:
+            continue
+        seen_urls.add(clean_url)
+        if host not in buckets:
+            buckets[host] = []
+            domain_order.append(host)
+        buckets[host].append(url)
+
+    ordered: list[str] = []
+    rank = 0
+    while True:
+        added_in_round = False
+        for host in domain_order:
+            items = buckets[host]
+            if rank >= len(items):
+                continue
+            added_in_round = True
+            ordered.append(items[rank])
+        if not added_in_round:
+            break
+        rank += 1
+    return ordered
+
+
 def crawl_company_pages(
     candidates: list[SourceCandidate],
     config: dict[str, Any],
     fetcher: DomainPoliteFetcher | None = None,
 ) -> tuple[list[Vacancy], PageCrawlStats]:
-    """Параллельно (до 5 потоков, к одному домену по очереди) разбирает до 100 страниц компаний."""
+    """Параллельно (до 5 потоков, к одному домену по очереди) разбирает до 100 страниц:
+    волна 1 по кругу запросов (до 60, <=3/домен), волна 2 по кругу доменов (минимум 40), остаток отдаётся другой волне.
+    """
     limits = config.get("limits") or {}
     max_pages = int(limits.get("max_company_pages") or DEFAULT_MAX_PAGES)
+    wave1_max_cfg = int(limits.get("wave1_max_pages") or DEFAULT_WAVE1_MAX_PAGES)
+    wave2_min_cfg = int(limits.get("wave2_min_pages") or DEFAULT_WAVE2_MIN_PAGES)
+    max_per_domain = max(1, int(limits.get("max_pages_per_domain_wave1") or DEFAULT_MAX_PAGES_PER_DOMAIN_WAVE1))
     concurrency = max(1, int(limits.get("page_concurrency") or DEFAULT_CONCURRENCY))
     timeout_seconds = int(limits.get("page_timeout_seconds") or DEFAULT_TIMEOUT_SECONDS)
     same_domain_delay = float(limits.get("same_domain_delay_seconds", DEFAULT_SAME_DOMAIN_DELAY))
@@ -871,13 +963,23 @@ def crawl_company_pages(
     visited_urls: set[str] = set()
     discovered_queue: list[str] = []
 
-    unique_candidates: list[SourceCandidate] = []
-    for cand in candidates:
-        clean_url = urldefrag(cand.url)[0].rstrip("/")
-        if clean_url in visited_urls:
-            continue
-        visited_urls.add(clean_url)
-        unique_candidates.append(cand)
+    ordered_wave1 = order_wave1_candidates_round_robin(
+        candidates=candidates,
+        max_per_domain=max_per_domain,
+    )
+
+    # Резервируем минимум wave2_min_cfg (40) под вакансии со страниц Kariera, когда общий лимит это позволяет.
+    if max_pages >= wave1_max_cfg + wave2_min_cfg:
+        wave1_initial_budget = wave1_max_cfg
+    elif max_pages > wave2_min_cfg:
+        wave1_initial_budget = max_pages - wave2_min_cfg
+    else:
+        wave1_initial_budget = max_pages
+
+    wave1_primary = ordered_wave1[:wave1_initial_budget]
+    wave1_leftover = ordered_wave1[wave1_initial_budget:]
+    for cand in wave1_primary:
+        visited_urls.add(urldefrag(cand.url)[0].rstrip("/"))
 
     def _record_result(res: PageFetchResult | None, cand: SourceCandidate | None = None) -> None:
         if res is None:
@@ -906,41 +1008,43 @@ def crawl_company_pages(
         else:
             stats.non_vacancy_pages += 1
 
-    # Волна 1: основные URL-кандидаты из Tavily.
-    with ThreadPoolExecutor(max_workers=concurrency) as pool:
-        future_map = {
-            pool.submit(
-                worker_fetcher.fetch_and_parse,
-                cand.url,
-                cand.title,
-                max_links_per_listing,
-            ): cand
-            for cand in unique_candidates
-        }
-        for future in as_completed(future_map):
-            cand = future_map[future]
-            try:
-                result = future.result()
-            except Exception:
-                stats.blocked_or_timeout += 1
-                continue
-            _record_result(result, cand=cand)
-
-    # Волна 2: дочерние ссылки на вакансии в пределах того же домена со страниц-списков.
-    remaining_budget = max(0, max_pages - worker_fetcher.pages_fetched)
-    follow_urls = discovered_queue[:remaining_budget]
-    if follow_urls:
+    def _run_wave1_batch(batch: list[SourceCandidate], follow_listings: bool) -> None:
+        if not batch:
+            return
+        link_limit = max_links_per_listing if follow_listings else 0
         with ThreadPoolExecutor(max_workers=concurrency) as pool:
-            future_map_2 = {
+            future_map = {
+                pool.submit(
+                    worker_fetcher.fetch_and_parse,
+                    cand.url,
+                    cand.title,
+                    link_limit,
+                ): cand
+                for cand in batch
+            }
+            for future in as_completed(future_map):
+                cand = future_map[future]
+                try:
+                    result = future.result()
+                except Exception:
+                    stats.blocked_or_timeout += 1
+                    continue
+                _record_result(result, cand=cand)
+
+    def _run_wave2_urls(urls: list[str]) -> None:
+        if not urls:
+            return
+        with ThreadPoolExecutor(max_workers=concurrency) as pool:
+            future_map = {
                 pool.submit(
                     worker_fetcher.fetch_and_parse,
                     child_url,
                     "",
                     0,
                 ): child_url
-                for child_url in follow_urls
+                for child_url in urls
             }
-            for future in as_completed(future_map_2):
+            for future in as_completed(future_map):
                 try:
                     result = future.result()
                 except Exception:
@@ -949,6 +1053,36 @@ def crawl_company_pages(
                 if result is not None:
                     stats.listing_links_followed += 1
                     _record_result(result, cand=None)
+
+    # Волна 1: основные URL-кандидаты по кругу запросов (до 60 страниц, <= 3 с домена).
+    _run_wave1_batch(wave1_primary, follow_listings=True)
+
+    # Волна 2: дочерние ссылки со страниц "Kariera" по кругу между доменами.
+    # Если волна 1 использовала меньше 60 страниц, весь остаток автоматически переходит волне 2.
+    remaining_for_wave2 = max(0, max_pages - worker_fetcher.pages_fetched)
+    wave2_urls = interleave_urls_by_domain(discovered_queue)[:remaining_for_wave2]
+    _run_wave2_urls(wave2_urls)
+
+    # Неиспользованный остаток второй волны отдаём оставшимся кандидатам первой волны.
+    remaining_after_wave2 = max(0, max_pages - worker_fetcher.pages_fetched)
+    if remaining_after_wave2 > 0 and wave1_leftover:
+        extra_wave1: list[SourceCandidate] = []
+        for cand in wave1_leftover:
+            clean_url = urldefrag(cand.url)[0].rstrip("/")
+            if clean_url in visited_urls:
+                continue
+            visited_urls.add(clean_url)
+            extra_wave1.append(cand)
+            if len(extra_wave1) >= remaining_after_wave2:
+                break
+        discovered_before_extra = len(discovered_queue)
+        _run_wave1_batch(extra_wave1, follow_listings=True)
+
+        # Если при доборе ещё остался бюджет и нашлись новые списки, доходим и по ним.
+        final_remaining = max(0, max_pages - worker_fetcher.pages_fetched)
+        if final_remaining > 0 and len(discovered_queue) > discovered_before_extra:
+            extra_wave2 = interleave_urls_by_domain(discovered_queue[discovered_before_extra:])[:final_remaining]
+            _run_wave2_urls(extra_wave2)
 
     stats.pages_fetched = worker_fetcher.pages_fetched
     logger.info(
