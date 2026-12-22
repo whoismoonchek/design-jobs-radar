@@ -11,7 +11,14 @@ from typing import Any
 import requests
 
 from models import SourceCandidate
-from page_parser import DomainPoliteFetcher, crawl_company_pages, parse_html_page
+from page_parser import (
+    DomainPoliteFetcher,
+    crawl_company_pages,
+    decode_response_html,
+    is_job_board_url,
+    order_wave1_candidates_round_robin,
+    parse_html_page,
+)
 
 
 class _FakeResponse:
@@ -21,11 +28,16 @@ class _FakeResponse:
         text: str = "",
         url: str = "",
         content_type: str = "text/html; charset=utf-8",
+        content: bytes | None = None,
+        apparent_encoding: str | None = None,
     ) -> None:
         self.status_code = status_code
         self.text = text
         self.url = url
         self.headers = {"Content-Type": content_type}
+        if content is not None:
+            self.content = content
+        self.apparent_encoding = apparent_encoding
 
 
 class _FakeSession:
@@ -288,10 +300,215 @@ class TestPageParser(unittest.TestCase):
             session=_ConcurrencyCheckSession(),  # type: ignore[arg-type]
         )
         candidates = [SourceCandidate(url=f"https://samedomain.pl/job/{i}") for i in range(4)]
-        cfg = {"limits": {"max_company_pages": 10, "page_concurrency": 5, "same_domain_delay_seconds": 0.01}}
+        cfg = {
+            "limits": {
+                "max_company_pages": 10,
+                "max_pages_per_domain_wave1": 4,
+                "page_concurrency": 5,
+                "same_domain_delay_seconds": 0.01,
+            }
+        }
         _, stats = crawl_company_pages(candidates=candidates, config=cfg, fetcher=fetcher)
         self.assertEqual(stats.pages_fetched, 4)
         self.assertFalse(overlap_detected)
+
+    # --- Пункт 2: 41 запрос по 10 ссылок -> обойдены все 41 запрос и открыты вакансии внутри "Kariera" ---
+
+    def test_round_robin_41_queries_covers_all_queries_and_opens_kariera_vacancies(self) -> None:
+        routes: dict[str, Any] = {}
+        candidates: list[SourceCandidate] = []
+        child_html_template = """
+        <html><head><title>Junior Grafik {idx}</title><meta property="og:site_name" content="Firma {idx}"></head>
+        <body><h1>Junior Grafik {idx}</h1>
+        <p>Poszukujemy Junior Grafika do naszego zespołu we Wrocławiu. Wymagania: Photoshop, Figma, tworzenie banerów
+        i grafik social media. Oferujemy umowę o pracę oraz szkolenia. Aplikuj i wyślij CV już dziś!</p></body></html>
+        """
+
+        # 41 запрос по 10 ссылок (= 410 кандидатов): первые ссылки первых 10 запросов — страницы Kariera с 5 вакансиями.
+        for q_idx in range(41):
+            q_name = f"query_{q_idx}"
+            for r_idx in range(10):
+                domain = f"co-{q_idx}-{r_idx}.pl"
+                routes[f"https://{domain}/robots.txt"] = _FakeResponse(404)
+                if r_idx == 0 and q_idx < 10:
+                    url = f"https://{domain}/kariera"
+                    links_html = "\n".join(
+                        f'<a href="/kariera/junior-grafik-{k}">Junior Grafik {k}</a>' for k in range(5)
+                    )
+                    routes[url] = _FakeResponse(
+                        200,
+                        f"<html><head><title>Kariera</title></head><body><h1>Kariera</h1>{links_html}</body></html>",
+                        url,
+                    )
+                    for k in range(5):
+                        child_url = f"https://{domain}/kariera/junior-grafik-{k}"
+                        routes[child_url] = _FakeResponse(
+                            200,
+                            child_html_template.format(idx=f"{q_idx}_{k}"),
+                            child_url,
+                        )
+                else:
+                    url = f"https://{domain}/oferta/grafik"
+                    routes[url] = _FakeResponse(
+                        200,
+                        child_html_template.format(idx=f"w1_{q_idx}_{r_idx}"),
+                        url,
+                    )
+                candidates.append(SourceCandidate(url=url, title=f"Result {q_idx}-{r_idx}", query=q_name))
+
+        fake_session = _FakeSession(routes)
+        fetcher = DomainPoliteFetcher(
+            max_pages=100,
+            timeout_seconds=15,
+            same_domain_delay=0.0,
+            session=fake_session,  # type: ignore[arg-type]
+        )
+        cfg = {
+            "limits": {
+                "max_company_pages": 100,
+                "wave1_max_pages": 60,
+                "wave2_min_pages": 40,
+                "max_pages_per_domain_wave1": 3,
+                "page_concurrency": 5,
+                "same_domain_delay_seconds": 0.0,
+            }
+        }
+        vacancies, stats = crawl_company_pages(candidates=candidates, config=cfg, fetcher=fetcher)
+        self.assertEqual(stats.pages_fetched, 100)
+        self.assertEqual(stats.listing_pages, 10)
+        # Все 41 запросов посещены (первый результат каждого запроса обязательно открыт в первой волне)
+        fetched_non_robots = [u for u in fake_session.requested_urls if not u.endswith("/robots.txt")]
+        for q_idx in range(41):
+            expected_first = f"https://co-{q_idx}-0.pl/" + ("kariera" if q_idx < 10 else "oferta/grafik")
+            self.assertIn(expected_first, fetched_non_robots)
+        # Вакансии внутри страниц "Kariera" открыты (ровно 40 во второй волне по кругу между 10 доменами)
+        self.assertEqual(stats.listing_links_followed, 40)
+        kariera_children = [v for v in vacancies if "/kariera/junior-grafik-" in v.url]
+        self.assertEqual(len(kariera_children), 40)
+        # Круговой обход между доменами: у каждого из 10 доменов открыто ровно по 4 вакансии из 5
+        domains_hit = {v.url.split("/")[2] for v in kariera_children}
+        self.assertEqual(len(domains_hit), 10)
+
+    def test_unused_wave2_budget_transfers_back_to_wave1_and_domain_cap_is_3(self) -> None:
+        # 5 ссылок с одного домена в первой волне -> не больше 3
+        same_domain_cands = [
+            SourceCandidate(url=f"https://bigco.pl/offer/{i}", query=f"q{i}") for i in range(5)
+        ]
+        ordered = order_wave1_candidates_round_robin(same_domain_cands, max_per_domain=3)
+        self.assertEqual(len(ordered), 3)
+
+        # 80 кандидатов без страниц Kariera (волна 2 не потратила ничего) -> остаток 40 отдаётся волне 1 (= 80 всего)
+        routes: dict[str, Any] = {}
+        cands: list[SourceCandidate] = []
+        for i in range(80):
+            url = f"https://firm{i}.pl/offer"
+            routes[f"https://firm{i}.pl/robots.txt"] = _FakeResponse(404)
+            routes[url] = _FakeResponse(404, "", url)
+            cands.append(SourceCandidate(url=url, query=f"q{i % 10}"))
+        fake_session = _FakeSession(routes)
+        fetcher = DomainPoliteFetcher(max_pages=100, same_domain_delay=0.0, session=fake_session)  # type: ignore[arg-type]
+        cfg = {"limits": {"max_company_pages": 100, "wave1_max_pages": 60, "wave2_min_pages": 40, "same_domain_delay_seconds": 0.0}}
+        _, stats = crawl_company_pages(candidates=cands, config=cfg, fetcher=fetcher)
+        self.assertEqual(stats.pages_fetched, 80)
+
+    # --- Пункт 3: польские буквы без charset в заголовке Content-Type ---
+
+    def test_polish_diacritics_decoded_correctly_without_header_charset(self) -> None:
+        polish_html = (
+            "<html><head><title>Staż Grafik Wrocław — dołącz do nas</title></head>"
+            "<body><h1>Ogłoszenie: Młodszy Grafik Komputerowy (Wrocław)</h1>"
+            "<p>Poszukujemy grafika z umiejętnościami Photoshop, Figma. Zakres obowiązków: banery, "
+            "grafiki social media, skład DTP. Oferujemy umowę o pracę i rozwój. Aplikuj i wyślij CV!</p></body></html>"
+        )
+        utf8_bytes = polish_html.encode("utf-8")
+        broken_latin1_text = utf8_bytes.decode("iso-8859-1")  # то, что requests вернул бы без charset
+
+        # 1) Без charset в заголовке и без meta -> по умолчанию UTF-8 (apparent_encoding=None)
+        resp_default = _FakeResponse(
+            status_code=200,
+            text=broken_latin1_text,
+            url="https://polskafirma.pl/kariera/grafik",
+            content_type="text/html",
+            content=utf8_bytes,
+            apparent_encoding=None,
+        )
+        decoded_default = decode_response_html(resp_default)
+        self.assertIn("Wrocław", decoded_default)
+        self.assertIn("Ogłoszenie", decoded_default)
+        self.assertIn("dołącz", decoded_default)
+
+        # 2) Через DomainPoliteFetcher с Content-Type: text/html (без charset) и meta charset=windows-1250
+        cp1250_html = (
+            '<html><head><meta charset="windows-1250"><title>Młodszy Grafik Wrocław</title></head>'
+            "<body><h1>Młodszy Grafik Wrocław</h1>"
+            "<p>Poszukujemy grafika komputerowego (Photoshop, Figma). Zakres obowiązków: plakaty, banery, "
+            "materiały promocyjne. Oferujemy umowę o pracę. Aplikuj i wyślij CV!</p></body></html>"
+        )
+        cp1250_bytes = cp1250_html.encode("windows-1250")
+        fake_session = _FakeSession(
+            {
+                "https://cp1250.pl/robots.txt": _FakeResponse(404),
+                "https://cp1250.pl/kariera/grafik": _FakeResponse(
+                    status_code=200,
+                    text=cp1250_bytes.decode("iso-8859-1"),
+                    url="https://cp1250.pl/kariera/grafik",
+                    content_type="text/html",
+                    content=cp1250_bytes,
+                    apparent_encoding=None,
+                ),
+            }
+        )
+        fetcher = DomainPoliteFetcher(max_pages=5, same_domain_delay=0.0, session=fake_session)  # type: ignore[arg-type]
+        res = fetcher.fetch_and_parse("https://cp1250.pl/kariera/grafik")
+        assert res is not None and res.vacancy is not None
+        self.assertEqual(res.vacancy.title, "Młodszy Grafik Wrocław")
+        self.assertIn("obowiązków", res.vacancy.description)
+
+    # --- Пункт 5: сайты вакансий не считаются сайтами компаний + лимит 20 в первой волне ---
+
+    def test_job_boards_marked_non_company_and_capped_at_20_in_wave1(self) -> None:
+        self.assertTrue(is_job_board_url("https://rocketjobs.pl/oferta/grafik"))
+        self.assertTrue(is_job_board_url("https://wroclaw.olx.pl/d/oferta/grafik"))
+        self.assertTrue(is_job_board_url("https://pl.talent.com/view?id=1"))
+        self.assertTrue(is_job_board_url("https://www.glassdoor.com/job-listing/1"))
+        self.assertFalse(is_job_board_url("https://studioalfa.pl/kariera/grafik"))
+
+        html_doc = """
+        <html><head><title>Grafik</title>
+        <script type="application/ld+json">
+        {"@type": "JobPosting", "title": "Grafik", "datePosted": "2026-12-20",
+         "hiringOrganization": {"name": "Agencja"}, "description": "Photoshop, Figma"}
+        </script></head><body><h1>Grafik</h1></body></html>
+        """
+        res_board = parse_html_page("https://wroclaw.olx.pl/oferta/grafik-1", html_doc)
+        assert res_board.vacancy is not None
+        self.assertFalse(res_board.vacancy.is_company_site)
+
+        res_company = parse_html_page("https://agencja.pl/kariera/grafik", html_doc)
+        assert res_company.vacancy is not None
+        self.assertTrue(res_company.vacancy.is_company_site)
+
+        # 33 кандидата с разных сайтов вакансий (11 доменов × 3) + 25 с сайтов компаний -> максимум 20 с сайтов вакансий
+        boards = [
+            "rocketjobs.pl", "justjoin.it", "nofluffjobs.com", "olx.pl", "gowork.pl",
+            "aplikuj.pl", "praca.pl", "infopraca.pl", "careerjet.pl", "talent.com", "glassdoor.com",
+        ]
+        cands: list[SourceCandidate] = []
+        for idx, b in enumerate(boards):
+            for k in range(3):
+                cands.append(SourceCandidate(url=f"https://sub.{b}/offer/{k}", query=f"qb_{idx}"))
+        for i in range(25):
+            cands.append(SourceCandidate(url=f"https://realcompany{i}.pl/kariera/grafik", query=f"qc_{i}"))
+
+        ordered = order_wave1_candidates_round_robin(
+            cands,
+            max_per_domain=3,
+            max_job_board_pages=20,
+        )
+        board_selected = [c for c in ordered if is_job_board_url(c.url)]
+        company_selected = [c for c in ordered if not is_job_board_url(c.url)]
+        self.assertEqual(len(board_selected), 20)
+        self.assertEqual(len(company_selected), 25)
 
 
 if __name__ == "__main__":

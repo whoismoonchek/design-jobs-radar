@@ -223,6 +223,132 @@ class TestAIAndTelegram(unittest.TestCase):
         self.assertEqual(len(res.suitable), 64)  # 8 из 15 в каждой из 8 пачек
         self.assertEqual(len(res.rejected_hashes), 56)  # 7 из 15 в каждой из 8 пачек
 
+    # --- Пункт 6: max_output_tokens=32000, деление пачки при обрезанном JSON, лимит 12 вызовов ---
+
+    def test_gemini_uses_32k_tokens_splits_batch_on_truncated_json_and_caps_total_calls_at_12(self) -> None:
+        batch_10 = [_make_evaluated_vacancy(i) for i in range(10)]
+        for v in batch_10:
+            v.evaluation = None
+
+        seen_sizes: list[int] = []
+        seen_max_tokens: list[int] = []
+
+        def split_handler(call: int, m: str, contents: str, cfg: Any) -> _FakeGeminiResp:
+            seen_max_tokens.append(getattr(cfg, "max_output_tokens", 0))
+            ids = [
+                int(line.split('id="', 1)[1].split('"', 1)[0])
+                for line in contents.splitlines()
+                if line.startswith('<vacancy_data id="')
+            ]
+            seen_sizes.append(len(ids))
+            if len(ids) > 5:
+                # Имитация обрезанного JSON для большой пачки — модель не должна повторять тот же запрос!
+                return _FakeGeminiResp('{"evaluations": [{"id": 1, "suitable": true, "score": 8')
+            items = [
+                {
+                    "id": item_id,
+                    "suitable": True,
+                    "score": 8,
+                    "title_ru": "Графический дизайнер",
+                    "summary_ru": "Баннеры и соцсети.",
+                    "requirements": ["Photoshop"],
+                    "missing_for_candidate": None,
+                    "polish_level": None,
+                    "english_level": None,
+                    "salary": None,
+                    "contract_type": None,
+                    "work_format": "гибрид",
+                }
+                for item_id in ids
+            ]
+            return _FakeGeminiResp(json.dumps({"evaluations": items}, ensure_ascii=False))
+
+        client_split = _FakeGeminiClient(split_handler)
+        res_split = evaluate_vacancies(
+            vacancies=batch_10,
+            api_key="dummy",
+            model="gemini-3.8-flash",
+            config=self.config,
+            client=client_split,
+            sleep_fn=lambda _: None,
+        )
+        self.assertEqual(seen_sizes, [10, 5, 5])
+        self.assertTrue(all(t == 32000 for t in seen_max_tokens))
+        self.assertEqual(res_split.requests_used, 3)
+        self.assertEqual(res_split.evaluated_count, 10)
+        self.assertEqual(len(res_split.suitable), 10)
+        self.assertFalse(res_split.failed)
+
+        # Проверка общего лимита 12 обращений, включая повторы при 503
+        many_60 = [_make_evaluated_vacancy(200 + i) for i in range(60)]
+        for v in many_60:
+            v.evaluation = None
+
+        def always_503_handler(call: int, m: str, contents: str, cfg: Any) -> _FakeGeminiResp:
+            raise RuntimeError("503 UNAVAILABLE")
+
+        # 4 пачки × повторы 503 -> но при max_gemini_total_calls=12 не более 12 реальных обращений всего!
+        call_counter = 0
+
+        def flaky_handler(call: int, m: str, contents: str, cfg: Any) -> _FakeGeminiResp:
+            nonlocal call_counter
+            call_counter += 1
+            if call_counter % 4 != 0:
+                raise RuntimeError("503 UNAVAILABLE")
+            ids = [
+                int(line.split('id="', 1)[1].split('"', 1)[0])
+                for line in contents.splitlines()
+                if line.startswith('<vacancy_data id="')
+            ]
+            items = [
+                {
+                    "id": item_id,
+                    "suitable": True,
+                    "score": 7,
+                    "title_ru": "Дизайнер",
+                    "summary_ru": "Графика.",
+                    "requirements": [],
+                    "missing_for_candidate": None,
+                    "polish_level": None,
+                    "english_level": None,
+                    "salary": None,
+                    "contract_type": None,
+                    "work_format": None,
+                }
+                for item_id in ids
+            ]
+            return _FakeGeminiResp(json.dumps({"evaluations": items}, ensure_ascii=False))
+
+        client_flaky = _FakeGeminiClient(flaky_handler)
+        res_capped = evaluate_vacancies(
+            vacancies=many_60,
+            api_key="dummy",
+            model="gemini-3.8-flash",
+            config=self.config,
+            client=client_flaky,
+            sleep_fn=lambda _: None,
+        )
+        self.assertEqual(client_flaky.models.calls, 12)
+        self.assertEqual(res_capped.requests_used, 12)
+        self.assertEqual(res_capped.evaluated_count, 45)  # 3 успешные пачки по 15 (4+4+4 = 12 вызовов)
+        self.assertEqual(res_capped.unevaluated_count, 15)  # 4-я пачка не тронута и осталась unseen
+
+    # --- Пункт 7: передача пометки "формат уточнить" в Gemini и отображение в карточке ---
+
+    def test_format_check_note_passed_to_prompt_and_shown_in_card(self) -> None:
+        vac = _make_evaluated_vacancy(99, score=8)
+        vac.location = "Polska"
+        vac.work_format = "unknown"
+        vac.format_check_note = True
+        assert vac.evaluation is not None
+        vac.evaluation.work_format = None
+
+        prompt = build_batch_prompt([(1, vac)], self.config)
+        self.assertIn("format_note: формат уточнить", prompt)
+
+        card = format_vacancy_card(vac)
+        self.assertIn("формат уточнить", card)
+
     # --- Telegram ---
 
     def test_telegram_html_escaping_and_4096_limit_and_button(self) -> None:
@@ -471,6 +597,103 @@ class TestAIAndTelegram(unittest.TestCase):
                 )
             self.assertEqual(rc4, 0)
             mock_jooble.assert_not_called()
+
+    # --- Пункт 4: отсеянное кодом НЕ попадает в seen.json (только Telegram и отклонённое Gemini) ---
+
+    def test_code_rejected_vacancies_are_not_saved_to_seen_json(self) -> None:
+        v_code_rejected = Vacancy(
+            title="Magazynier",
+            company="Magazyn Sp. z o.o.",
+            location="Wrocław",
+            url="https://magazyn.pl/job/1",
+            source="jooble",
+            date_iso="2026-12-20",
+            date_status="updated",
+            description="Elastyczny grafik pracy, praca na magazynie.",
+        )
+        v_ai_rejected = Vacancy(
+            title="Junior Grafik Komputerowy",
+            company="Reject Studio",
+            location="Wrocław",
+            url="https://reject.pl/job/2",
+            source="jooble",
+            date_iso="2026-12-20",
+            date_status="updated",
+            description="Photoshop, Figma, banery i social media.",
+        )
+        v_sent = Vacancy(
+            title="Junior Grafik Komputerowy",
+            company="Accept Studio",
+            location="Wrocław",
+            url="https://accept.pl/job/3",
+            source="jooble",
+            date_iso="2026-12-20",
+            date_status="updated",
+            description="Photoshop, Figma, miniatury YouTube i social media.",
+        )
+        for v in (v_code_rejected, v_ai_rejected, v_sent):
+            assign_vacancy_identity(v)
+
+        eval_sent = _make_evaluated_vacancy(3, score=9, title=v_sent.title, company=v_sent.company)
+        eval_sent.seen_hash = v_sent.seen_hash
+
+        env = {
+            "GEMINI_API_KEY": "fake-gemini",
+            "TELEGRAM_BOT_TOKEN": "123:FAKE",
+            "TELEGRAM_CHAT_ID": "999",
+            "JOOBLE_API_KEY": "fake-jooble",
+            "ADZUNA_APP_ID": "",
+            "ADZUNA_APP_KEY": "",
+            "TAVILY_API_KEY": "",
+        }
+        now = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
+
+        def _fake_deliver(**kwargs: Any) -> Any:
+            on_sent = kwargs.get("on_sent")
+            if on_sent:
+                on_sent(kwargs["vacancies"])
+            return type("Del", (), {"all_succeeded": True, "sent_cards": 1, "sent_list_items": 0})()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seen_path = Path(tmp) / "seen.json"
+            last_run_path = Path(tmp) / "last_run.txt"
+            with (
+                patch.dict(os.environ, env, clear=False),
+                patch("main.fetch_jooble_vacancies", return_value=([v_code_rejected, v_ai_rejected, v_sent], False)),
+                patch("main.fetch_adzuna_vacancies", return_value=([], False)),
+                patch("main.fetch_tavily_candidates", return_value=([], False)),
+                patch(
+                    "main.evaluate_vacancies",
+                    return_value=type(
+                        "Res",
+                        (),
+                        {
+                            "suitable": [eval_sent],
+                            "rejected_hashes": {v_ai_rejected.seen_hash},
+                            "evaluated_count": 2,
+                            "unevaluated_count": 0,
+                            "requests_used": 1,
+                            "failed": False,
+                            "daily_quota_exhausted": False,
+                        },
+                    )(),
+                ),
+                patch("main.deliver_vacancies", side_effect=_fake_deliver),
+            ):
+                rc = run_pipeline(
+                    config=self.config,
+                    force_run=True,
+                    seen_path=seen_path,
+                    last_run_path=last_run_path,
+                    now_utc=now,
+                )
+            self.assertEqual(rc, 0)
+            saved_seen = load_seen(seen_path)
+            # Отсеянное кодом НЕ попадает в seen.json
+            self.assertNotIn(v_code_rejected.seen_hash, saved_seen)
+            # Отклонённое Gemini и отправленное в Telegram попадают в seen.json
+            self.assertIn(v_ai_rejected.seen_hash, saved_seen)
+            self.assertIn(v_sent.seen_hash, saved_seen)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from models import Vacancy, sanitize_log_text
+from sources import strip_html
 from sources.adzuna import fetch_adzuna_vacancies, parse_adzuna_job
 from sources.jooble import fetch_jooble_vacancies, parse_jooble_job
 from sources.tavily import fetch_tavily_candidates
@@ -239,6 +240,48 @@ class TestStorageAndSources(unittest.TestCase):
         self.assertEqual(mock_sess.calls[0]["json"]["country"], "poland")
         self.assertEqual(len(candidates), 1)
         self.assertEqual(candidates[0].url, "https://firma.pl/kariera/grafik")
+
+    def test_config_tavily_excludes_jooble_and_adzuna_and_strip_html_unescapes_first(self) -> None:
+        config = json.loads((Path(__file__).resolve().parent.parent / "config.json").read_text(encoding="utf-8"))
+        excl = config["sources"]["tavily"]["exclude_domains"]
+        self.assertIn("jooble.org", excl)
+        self.assertIn("adzuna.pl", excl)
+
+        mock_sess = _MockSession(
+            {
+                "results": [
+                    {"title": "Jooble", "url": "https://pl.jooble.org/desc/123", "content": "x"},
+                    {"title": "Adzuna", "url": "https://www.adzuna.pl/details/123", "content": "x"},
+                    {"title": "Company", "url": "https://studio.pl/kariera/grafik", "content": "x"},
+                ]
+            }
+        )
+        small_cfg = {
+            "limits": {"max_tavily_requests": 1},
+            "sources": {
+                "tavily": {
+                    "enabled": True,
+                    "search_depth": "basic",
+                    "topic": "general",
+                    "country": "poland",
+                    "max_results": 5,
+                    "exclude_domains": excl,
+                    "queries": ["kariera grafik Wrocław"],
+                }
+            },
+        }
+        cands, failed = fetch_tavily_candidates(
+            api_key="tvly-test",
+            config=small_cfg,
+            session=mock_sess,  # type: ignore[arg-type]
+            delay_seconds=0.0,
+        )
+        self.assertFalse(failed)
+        self.assertEqual([c.url for c in cands], ["https://studio.pl/kariera/grafik"])
+
+        # Пункт 8: strip_html сначала декодирует HTML-сущности, потом удаляет теги
+        raw_encoded = "&lt;p&gt;Opis &amp; &lt;b&gt;Photoshop&lt;/b&gt;&lt;/p&gt;&lt;script&gt;alert(1)&lt;/script&gt;"
+        self.assertEqual(strip_html(raw_encoded), "Opis & Photoshop")
 
 
 if __name__ == "__main__":

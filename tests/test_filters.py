@@ -10,11 +10,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from filters import (
+    _parse_date_string,
     check_freshness,
     check_geography,
     check_role_and_level,
     deduplicate_vacancies,
     filter_vacancies,
+    is_text_obviously_old,
 )
 from models import Vacancy
 
@@ -407,6 +409,104 @@ class TestFilters(unittest.TestCase):
         )
         self.assertEqual(len(res2.kept), 0)
         self.assertEqual(res2.reason_counts["already_seen"], 1)
+
+    # --- Пункт 1: польское слово "grafik" (график работы vs графический дизайнер) ---
+
+    def test_polish_work_schedule_grafik_rejected_while_graphic_designer_passes(self) -> None:
+        # Кладовщик / недизайнерские роли с "elastyczny grafik" и т.п. -> отсеиваются
+        non_design_cases = [
+            (
+                "Magazynier / Pracownik magazynu",
+                "Oferujemy elastyczny grafik pracy, stały grafik zmian i umowę o pracę.",
+            ),
+            (
+                "Magazynier - elastyczny grafik",
+                "Dogodny grafik dyżurów, grafik ustalany co tydzień, ruchomy grafik.",
+            ),
+            (
+                "Specjalista ds. obsługi klienta",
+                "W firmie pracuje grafik, ale ty obsługujesz infolinię i faktury.",
+            ),
+        ]
+        for title, desc in non_design_cases:
+            vac = Vacancy(
+                title=title,
+                company="Logistyka PL",
+                location="Wrocław",
+                url="https://logistyka.pl/job/1",
+                source="jooble",
+                description=desc,
+            )
+            ok, reason, _ = check_role_and_level(vac, self.config)
+            self.assertFalse(ok, msg=f"Should reject non-designer '{title}' / '{desc}'")
+            self.assertEqual(reason, "not_graphic_design")
+
+        # "Grafik komputerowy" в названии -> проходит даже без перечисления софта
+        v_designer_title = Vacancy(
+            title="Grafik komputerowy",
+            company="Studio Kreacji",
+            location="Wrocław",
+            url="https://studio.pl/kariera/grafik",
+            source="jooble",
+            description="Tworzenie materiałów promocyjnych, elastyczny grafik pracy.",
+        )
+        ok_title, reason_title, _ = check_role_and_level(v_designer_title, self.config)
+        self.assertTrue(ok_title)
+        self.assertIsNone(reason_title)
+
+        # Нейтральное название, но явные признаки дизайна в описании (Photoshop, Figma, projektowanie graficzne) -> проходит
+        v_explicit_desc = Vacancy(
+            title="Specjalista ds. Social Media",
+            company="Agencja Media",
+            location="Wrocław",
+            url="https://media.pl/kariera/sm",
+            source="jooble",
+            description="Projektowanie graficzne postów w Photoshop i Figma. Elastyczny grafik pracy.",
+        )
+        ok_desc, reason_desc, _ = check_role_and_level(v_explicit_desc, self.config)
+        self.assertTrue(ok_desc)
+        self.assertIsNone(reason_desc)
+
+    # --- Пункт 7: "Polska" или пустое место + неизвестный формат -> пометка "формат уточнить" ---
+
+    def test_geography_poland_or_empty_unknown_format_gets_format_check_note(self) -> None:
+        for loc in ("Polska", "Poland", ""):
+            vac = Vacancy(
+                title="Grafik komputerowy",
+                company="Firma PL",
+                location=loc,
+                url="https://firmapl.pl/kariera/grafik",
+                source="tavily",
+                description="Szukamy grafika komputerowego. Wymagania: Photoshop, Figma.",
+            )
+            ok, reason = check_geography(vac, self.config)
+            self.assertTrue(ok, msg=f"Should keep generic location {loc!r} with unknown format")
+            self.assertIsNone(reason)
+            self.assertTrue(vac.format_check_note)
+
+        # Явный другой город без слов об удалёнке -> по-прежнему отбрасывается
+        for city in ("Warszawa", "Kraków", "Polska, Gdańsk"):
+            vac_city = Vacancy(
+                title="Grafik komputerowy",
+                company="Firma City",
+                location=city,
+                url="https://firmacity.pl/kariera/grafik",
+                source="tavily",
+                description="Szukamy grafika komputerowego. Wymagania: Photoshop, Figma.",
+            )
+            ok_c, reason_c = check_geography(vac_city, self.config)
+            self.assertFalse(ok_c, msg=f"Should reject specific city {city!r} without remote")
+            self.assertEqual(reason_c, "location_not_wroclaw_or_remote")
+            self.assertFalse(vac_city.format_check_note)
+
+    # --- Пункт 8: исправление формата даты %d/%m/%Y ---
+
+    def test_parse_date_string_slash_format_and_old_deadline(self) -> None:
+        parsed = _parse_date_string("15/03/2025")
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual((parsed.year, parsed.month, parsed.day), (2025, 3, 15))
+        self.assertTrue(is_text_obviously_old("Deadline: 15/03/2025", today=self.today.date()))
 
 
 if __name__ == "__main__":
