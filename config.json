@@ -8,6 +8,7 @@
     "wave1_max_pages": 60,
     "wave2_min_pages": 40,
     "max_pages_per_domain_wave1": 3,
+    "max_job_board_pages_wave1": 20,
     "page_concurrency": 5,
     "page_timeout_seconds": 15,
     "same_domain_delay_seconds": 0.5,
@@ -228,6 +229,19 @@
     }
   },
   "sources": {
+    "job_board_domains": [
+      "rocketjobs.pl",
+      "justjoin.it",
+      "nofluffjobs.com",
+      "olx.pl",
+      "gowork.pl",
+      "aplikuj.pl",
+      "praca.pl",
+      "infopraca.pl",
+      "careerjet.pl",
+      "talent.com",
+      "glassdoor.com"
+    ],
     "jooble": {
       "enabled": true,
       "domain": "pl.jooble.org",
@@ -291,7 +305,9 @@
         "linkedin.com",
         "pracuj.pl",
         "indeed.com",
-        "facebook.com"
+        "facebook.com",
+        "jooble.org",
+        "adzuna.pl"
       ],
       "queries": [
         "kariera grafik komputerowy Wrocław",

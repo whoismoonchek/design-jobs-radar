@@ -26,7 +26,7 @@ except ImportError:  # pragma: no cover
     trafilatura = None
 
 from models import SourceCandidate, Vacancy, clean_whitespace
-from sources import normalize_http_url, parse_iso_date, strip_html
+from sources import host_matches_excluded, normalize_http_url, parse_iso_date, strip_html
 
 logger = logging.getLogger("design_jobs_radar")
 
@@ -41,10 +41,25 @@ DEFAULT_MAX_PAGES = 100
 DEFAULT_WAVE1_MAX_PAGES = 60
 DEFAULT_WAVE2_MIN_PAGES = 40
 DEFAULT_MAX_PAGES_PER_DOMAIN_WAVE1 = 3
+DEFAULT_MAX_JOB_BOARD_PAGES_WAVE1 = 20
 DEFAULT_CONCURRENCY = 5
 DEFAULT_TIMEOUT_SECONDS = 15
 DEFAULT_SAME_DOMAIN_DELAY = 0.5
 DEFAULT_MAX_LINKS_PER_LISTING = 10
+
+DEFAULT_JOB_BOARD_DOMAINS: tuple[str, ...] = (
+    "rocketjobs.pl",
+    "justjoin.it",
+    "nofluffjobs.com",
+    "olx.pl",
+    "gowork.pl",
+    "aplikuj.pl",
+    "praca.pl",
+    "infopraca.pl",
+    "careerjet.pl",
+    "talent.com",
+    "glassdoor.com",
+)
 
 CLOSED_VACANCY_PHRASES = (
     "oferta nieaktualna",
@@ -558,13 +573,32 @@ def _company_fallback_from_url(url: str) -> str:
     return host.split(".")[0].replace("-", " ").title()
 
 
+def get_job_board_domains(config: dict[str, Any] | None = None) -> list[str]:
+    """Возвращает список доменов сайтов вакансий из config.json (или встроенный список по умолчанию)."""
+    if config:
+        raw = (config.get("sources") or {}).get("job_board_domains")
+        if isinstance(raw, list):
+            return [str(d).strip().lower() for d in raw if str(d).strip()]
+    return list(DEFAULT_JOB_BOARD_DOMAINS)
+
+
+def is_job_board_url(url: str, job_board_domains: list[str] | tuple[str, ...] | None = None) -> bool:
+    """Возвращает True, если URL относится к сайту вакансий (или его поддомену), а не к сайту компании."""
+    domains = list(job_board_domains) if job_board_domains is not None else list(DEFAULT_JOB_BOARD_DOMAINS)
+    if not domains:
+        return False
+    return host_matches_excluded(url, domains)
+
+
 def parse_html_page(
     url: str,
     html_text: str,
     fallback_title: str = "",
     max_links_per_listing: int = DEFAULT_MAX_LINKS_PER_LISTING,
+    job_board_domains: list[str] | tuple[str, ...] | None = None,
 ) -> PageFetchResult:
     """Разбирает HTML-страницу компании без сетевых запросов: JSON-LD -> trafilatura -> классификация."""
+    is_company = not is_job_board_url(url, job_board_domains)
     inspector = _SimpleHTMLInspector()
     try:
         inspector.feed(html_text)
@@ -606,7 +640,7 @@ def parse_html_page(
             url=url,
             source="tavily",
             description=description[:6000],
-            is_company_site=True,
+            is_company_site=is_company,
             date_iso=date_iso,
             date_status=date_status,
             valid_through_iso=valid_through_iso,
@@ -692,7 +726,7 @@ def parse_html_page(
         url=url,
         source="tavily",
         description=extracted_text[:6000],
-        is_company_site=True,
+        is_company_site=is_company,
         # Не угадываем дату без явного JSON-LD datePosted.
         date_iso=None,
         date_status="unknown",
@@ -717,10 +751,14 @@ class DomainPoliteFetcher:
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
         same_domain_delay: float = DEFAULT_SAME_DOMAIN_DELAY,
         session: requests.Session | None = None,
+        job_board_domains: list[str] | tuple[str, ...] | None = None,
     ) -> None:
         self.max_pages = max_pages
         self.timeout_seconds = timeout_seconds
         self.same_domain_delay = same_domain_delay
+        self.job_board_domains = (
+            list(job_board_domains) if job_board_domains is not None else list(DEFAULT_JOB_BOARD_DOMAINS)
+        )
         self._session = session or requests.Session()
         self._meta_lock = threading.Lock()
         self._domain_locks: dict[str, threading.Lock] = {}
@@ -795,6 +833,7 @@ class DomainPoliteFetcher:
         url: str,
         fallback_title: str = "",
         max_links_per_listing: int = DEFAULT_MAX_LINKS_PER_LISTING,
+        job_board_domains: list[str] | tuple[str, ...] | None = None,
     ) -> PageFetchResult | None:
         """Загружает страницу с соблюдением robots.txt, таймаута 15с и очереди на один домен."""
         parsed = urlparse(url)
@@ -871,15 +910,20 @@ class DomainPoliteFetcher:
 
         final_url = normalize_http_url(resp.url) or url
         html_text = decode_response_html(resp)
+        domains = job_board_domains if job_board_domains is not None else self.job_board_domains
         return parse_html_page(
             url=final_url,
             html_text=html_text,
             fallback_title=fallback_title,
             max_links_per_listing=max_links_per_listing,
+            job_board_domains=domains,
         )
 
 
-def _snippet_fallback_vacancy(candidate: SourceCandidate) -> Vacancy | None:
+def _snippet_fallback_vacancy(
+    candidate: SourceCandidate,
+    job_board_domains: list[str] | tuple[str, ...] | None = None,
+) -> Vacancy | None:
     """Если страница вернула 403/таймаут (не закрыта!), строит осторожный фоллбэк из сниппета Tavily."""
     parsed_url = urlparse(candidate.url)
     host = (parsed_url.netloc or "").lower().removeprefix("www.")
@@ -912,7 +956,7 @@ def _snippet_fallback_vacancy(candidate: SourceCandidate) -> Vacancy | None:
         url=candidate.url,
         source="tavily",
         description=candidate.snippet[:3000],
-        is_company_site=True,
+        is_company_site=not is_job_board_url(candidate.url, job_board_domains),
         date_iso=None,
         date_status="unknown",
         is_closed=False,
@@ -927,8 +971,10 @@ def _normalized_host(url: str) -> str:
 def order_wave1_candidates_round_robin(
     candidates: list[SourceCandidate],
     max_per_domain: int = DEFAULT_MAX_PAGES_PER_DOMAIN_WAVE1,
+    job_board_domains: list[str] | tuple[str, ...] | None = None,
+    max_job_board_pages: int = DEFAULT_MAX_JOB_BOARD_PAGES_WAVE1,
 ) -> list[SourceCandidate]:
-    """Берёт кандидатов Tavily по кругу по запросам (1-й каждого, 2-й каждого...) с лимитом на домен."""
+    """Берёт кандидатов Tavily по кругу по запросам с лимитом на домен и лимитом на сайты вакансий."""
     buckets: dict[str, list[SourceCandidate]] = {}
     query_order: list[str] = []
     for cand in candidates:
@@ -941,6 +987,7 @@ def order_wave1_candidates_round_robin(
     ordered: list[SourceCandidate] = []
     seen_urls: set[str] = set()
     domain_counts: dict[str, int] = {}
+    job_board_count = 0
 
     rank = 0
     while True:
@@ -959,8 +1006,13 @@ def order_wave1_candidates_round_robin(
                 continue
             if domain_counts.get(host, 0) >= max_per_domain:
                 continue
+            is_board = is_job_board_url(cand.url, job_board_domains)
+            if is_board and job_board_count >= max_job_board_pages:
+                continue
             seen_urls.add(clean_url)
             domain_counts[host] = domain_counts.get(host, 0) + 1
+            if is_board:
+                job_board_count += 1
             ordered.append(cand)
         if not added_in_round:
             break
@@ -1017,6 +1069,8 @@ def crawl_company_pages(
     wave1_max_cfg = int(limits.get("wave1_max_pages") or DEFAULT_WAVE1_MAX_PAGES)
     wave2_min_cfg = int(limits.get("wave2_min_pages") or DEFAULT_WAVE2_MIN_PAGES)
     max_per_domain = max(1, int(limits.get("max_pages_per_domain_wave1") or DEFAULT_MAX_PAGES_PER_DOMAIN_WAVE1))
+    max_job_board_pages = max(0, int(limits.get("max_job_board_pages_wave1", DEFAULT_MAX_JOB_BOARD_PAGES_WAVE1)))
+    job_board_domains = get_job_board_domains(config)
     concurrency = max(1, int(limits.get("page_concurrency") or DEFAULT_CONCURRENCY))
     timeout_seconds = int(limits.get("page_timeout_seconds") or DEFAULT_TIMEOUT_SECONDS)
     same_domain_delay = float(limits.get("same_domain_delay_seconds", DEFAULT_SAME_DOMAIN_DELAY))
@@ -1026,6 +1080,7 @@ def crawl_company_pages(
         max_pages=max_pages,
         timeout_seconds=timeout_seconds,
         same_domain_delay=same_domain_delay,
+        job_board_domains=job_board_domains,
     )
 
     stats = PageCrawlStats()
@@ -1036,6 +1091,8 @@ def crawl_company_pages(
     ordered_wave1 = order_wave1_candidates_round_robin(
         candidates=candidates,
         max_per_domain=max_per_domain,
+        job_board_domains=job_board_domains,
+        max_job_board_pages=max_job_board_pages,
     )
 
     # Резервируем минимум wave2_min_cfg (40) под вакансии со страниц Kariera, когда общий лимит это позволяет.
@@ -1062,7 +1119,7 @@ def crawl_company_pages(
         elif res.page_status == "blocked_or_timeout":
             stats.blocked_or_timeout += 1
             if cand is not None:
-                fallback = _snippet_fallback_vacancy(cand)
+                fallback = _snippet_fallback_vacancy(cand, job_board_domains=job_board_domains)
                 if fallback is not None:
                     stats.vacancies_found += 1
                     vacancies.append(fallback)
@@ -1089,6 +1146,7 @@ def crawl_company_pages(
                     cand.url,
                     cand.title,
                     link_limit,
+                    job_board_domains,
                 ): cand
                 for cand in batch
             }
@@ -1111,6 +1169,7 @@ def crawl_company_pages(
                     child_url,
                     "",
                     0,
+                    job_board_domains,
                 ): child_url
                 for child_url in urls
             }
