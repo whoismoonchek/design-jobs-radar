@@ -15,12 +15,13 @@ _ISO_DATE_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 
 
 def strip_html(raw_html: str | None) -> str:
-    """Удаляет HTML-теги и декодирует HTML-сущности из сниппетов API."""
+    """Сначала декодирует HTML-сущности, затем удаляет теги из сниппетов API и JSON-LD."""
     if not raw_html:
         return ""
-    no_scripts = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", raw_html, flags=re.I | re.S)
+    unescaped = html.unescape(raw_html)
+    no_scripts = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", unescaped, flags=re.I | re.S)
     no_tags = re.sub(r"<[^>]+>", " ", no_scripts)
-    return clean_whitespace(html.unescape(no_tags))
+    return clean_whitespace(no_tags)
 
 
 def normalize_http_url(url: str | None) -> str | None:

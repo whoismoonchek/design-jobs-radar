@@ -273,7 +273,7 @@ def detect_work_format(vacancy: Vacancy) -> str:
 
 def _parse_date_string(raw: str) -> date | None:
     raw = raw.strip()
-    for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%d/%m.%Y", "%d-%m-%Y"):
+    for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y", "%d-%m-%Y"):
         try:
             return datetime.strptime(raw, fmt).date()
         except ValueError:
