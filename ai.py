@@ -15,6 +15,16 @@ from typing import Any
 from google import genai
 from google.genai import types
 
+try:
+    import httpx2
+except ImportError:  # pragma: no cover
+    httpx2 = None
+
+try:
+    import httpx
+except ImportError:  # pragma: no cover
+    httpx = None
+
 from models import EvaluationResult, Vacancy, clean_whitespace, sanitize_log_text
 
 logger = logging.getLogger("design_jobs_radar")
@@ -103,6 +113,49 @@ def is_daily_quota_error(err_str: str) -> bool:
     return False
 
 
+def _collect_transport_error_types() -> tuple[type[BaseException], ...]:
+    types_list: list[type[BaseException]] = [TimeoutError, ConnectionError]
+    if httpx2 is not None and hasattr(httpx2, "TransportError"):
+        types_list.append(httpx2.TransportError)
+    if httpx is not None and hasattr(httpx, "TransportError"):
+        types_list.append(httpx.TransportError)
+    return tuple(types_list)
+
+
+_TRANSPORT_ERROR_TYPES = _collect_transport_error_types()
+_TRANSIENT_ERR_MARKERS = (
+    "503",
+    "UNAVAILABLE",
+    "500",
+    "502",
+    "504",
+    "DEADLINE_EXCEEDED",
+    "429",
+    "RESOURCE_EXHAUSTED",
+    "RemoteProtocolError",
+    "ReadTimeout",
+    "ConnectTimeout",
+    "ConnectError",
+    "Server disconnected",
+    "timed out",
+)
+
+
+def is_transient_error(exc: BaseException) -> bool:
+    """Возвращает True для временных сетевых сбоев (httpx2.TransportError, таймауты, 5xx, минутный 429)."""
+    cur: BaseException | None = exc
+    visited: set[int] = set()
+    while cur is not None and id(cur) not in visited:
+        visited.add(id(cur))
+        if isinstance(cur, _TRANSPORT_ERROR_TYPES):
+            return True
+        err_str = str(cur)
+        if any(marker in err_str for marker in _TRANSIENT_ERR_MARKERS):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
 def generate_with_retry(
     client: Any,
     model: str,
@@ -112,7 +165,7 @@ def generate_with_retry(
     sleep_fn: Any = time.sleep,
     budget: GeminiCallBudget | None = None,
 ) -> Any:
-    """Вызывает Gemini с бэкоффом при 503/500/504 и минутном 429; сразу прерывает при дневном 429 или лимите вызовов."""
+    """Вызывает Gemini с бэкоффом при 503/500/504, httpx2.TransportError и минутном 429; сразу прерывает при дневном 429."""
     last_exc: Exception | None = None
     for attempt in range(1, max_attempts + 1):
         if budget is not None and not budget.consume():
@@ -130,11 +183,7 @@ def generate_with_retry(
                 logger.error("Дневная квота Gemini исчерпана, повтори после сброса")
                 raise GeminiDailyQuotaError("Gemini daily quota exhausted") from exc
 
-            is_transient = any(
-                marker in err_str
-                for marker in ("503", "UNAVAILABLE", "500", "504", "DEADLINE_EXCEEDED", "429", "RESOURCE_EXHAUSTED")
-            )
-            if not is_transient or attempt >= max_attempts:
+            if not is_transient_error(exc) or attempt >= max_attempts:
                 raise
             if budget is not None and budget.remaining() <= 0:
                 raise GeminiCallBudgetExhaustedError("Gemini per-run call budget exhausted during retry") from exc
