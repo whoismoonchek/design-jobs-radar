@@ -1,0 +1,527 @@
+"""Отправка вакансий в Telegram на русском языке с HTML-экранированием, кнопками и обработкой 429 retry_after.
+Отправляет до 25 карточек (лучшие первыми), отдельный блок «Дата неизвестна» (до 5) и компактный список остальных.
+"""
+
+from __future__ import annotations
+
+import html
+import logging
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable
+from urllib.parse import urlparse
+
+import requests
+
+from models import Vacancy, clean_whitespace, sanitize_log_text
+
+logger = logging.getLogger("design_jobs_radar")
+
+TELEGRAM_MAX_MESSAGE_LEN = 4096
+TELEGRAM_SAFE_LIST_LEN = 3950
+TELEGRAM_TIMEOUT_SECONDS = 20
+DEFAULT_MAX_CARDS = 25
+DEFAULT_MAX_UNKNOWN_DATE = 5
+DEFAULT_BETWEEN_MESSAGES_DELAY = 0.35
+
+_WORK_FORMAT_RU = {
+    "office": "офис",
+    "hybrid": "гибрид",
+    "remote": "удалённо",
+    "unknown": "формат не указан",
+}
+
+
+@dataclass
+class DeliveryPlan:
+    """Распределение подходящих вакансий по карточкам, блоку «Дата неизвестна» и компактному списку."""
+
+    dated_cards: list[Vacancy] = field(default_factory=list)
+    unknown_cards: list[Vacancy] = field(default_factory=list)
+    dated_overflow: list[Vacancy] = field(default_factory=list)
+    unknown_overflow: list[Vacancy] = field(default_factory=list)
+
+    @property
+    def total_to_send(self) -> int:
+        return (
+            len(self.dated_cards)
+            + len(self.unknown_cards)
+            + len(self.dated_overflow)
+            + len(self.unknown_overflow)
+        )
+
+
+@dataclass
+class TelegramDeliveryResult:
+    """Статистика отправки в Telegram (используется для публичных логов и транзакционной записи seen)."""
+
+    sent_cards: int = 0
+    sent_unknown_cards: int = 0
+    sent_list_items: int = 0
+    all_succeeded: bool = True
+
+
+def escape_html(text: str | None) -> str:
+    """Безопасно экранирует HTML-символы для Telegram parse_mode='HTML'."""
+    return html.escape(text or "", quote=True)
+
+
+def _is_valid_button_url(url: str | None) -> bool:
+    if not url:
+        return False
+    parsed = urlparse(url.strip())
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+
+
+def _truncate_plain(text: str, max_chars: int) -> str:
+    cleaned = clean_whitespace(text)
+    if len(cleaned) <= max_chars:
+        return cleaned
+    if max_chars <= 1:
+        return cleaned[:max_chars]
+    cut = cleaned[: max_chars - 1].rsplit(" ", 1)[0]
+    return (cut if cut else cleaned[: max_chars - 1]) + "…"
+
+
+def _format_date_line(vacancy: Vacancy) -> str:
+    if vacancy.date_status == "published" and vacancy.date_iso:
+        return f"опубликовано {vacancy.date_iso}"
+    if vacancy.date_status == "updated" and vacancy.date_iso:
+        return f"обновлено {vacancy.date_iso}"
+    return "дата неизвестна"
+
+
+def _format_location_and_format(vacancy: Vacancy) -> str:
+    ev = vacancy.evaluation
+    city = clean_whitespace(vacancy.location) or "Польша"
+    if ev and ev.work_format:
+        fmt = clean_whitespace(ev.work_format)
+    else:
+        fmt = _WORK_FORMAT_RU.get(vacancy.work_format, "формат не указан")
+    return f"{city} · {fmt}"
+
+
+def _build_card_html(
+    vacancy: Vacancy,
+    max_summary_chars: int = 500,
+    max_req_chars: int = 220,
+    max_missing_chars: int = 200,
+    max_title_chars: int = 200,
+    max_company_chars: int = 160,
+) -> str:
+    ev = vacancy.evaluation
+    orig_title = _truncate_plain(vacancy.title, max_title_chars)
+    ru_title = _truncate_plain(ev.title_ru if ev else "", max_title_chars)
+    if ru_title and ru_title.lower() != orig_title.lower():
+        title_line = f"🎨 <b>{escape_html(orig_title)}</b> ({escape_html(ru_title)})"
+    else:
+        title_line = f"🎨 <b>{escape_html(orig_title)}</b>"
+
+    lines: list[str] = [title_line]
+    if vacancy.try_note:
+        lines.append("💡 <i>можно попробовать</i>")
+
+    company = _truncate_plain(vacancy.company or "не указана", max_company_chars)
+    loc_fmt = _truncate_plain(_format_location_and_format(vacancy), 180)
+    salary = (ev.salary if ev and ev.salary else vacancy.salary) or "не указана"
+    contract = (ev.contract_type if ev and ev.contract_type else vacancy.contract_type) or "не указан"
+    date_label = _format_date_line(vacancy)
+
+    lines.append(f"🏢 <b>Компания:</b> {escape_html(company)}")
+    lines.append(f"📍 <b>Город и формат:</b> {escape_html(loc_fmt)}")
+    lines.append(f"💰 <b>Зарплата:</b> {escape_html(_truncate_plain(salary, 140))}")
+    lines.append(f"📄 <b>Договор:</b> {escape_html(_truncate_plain(contract, 140))}")
+    lines.append(f"📅 <b>Дата:</b> {escape_html(date_label)}")
+
+    if ev and ev.summary_ru:
+        lines.append(f"\n📝 <b>Суть:</b> {escape_html(_truncate_plain(ev.summary_ru, max_summary_chars))}")
+
+    if ev and ev.requirements:
+        req_lines = [
+            f"• {escape_html(_truncate_plain(item, max_req_chars))}"
+            for item in ev.requirements[:4]
+            if clean_whitespace(item)
+        ]
+        if req_lines:
+            lines.append("\n✅ <b>Требования:</b>\n" + "\n".join(req_lines))
+
+    lang_parts: list[str] = []
+    if ev and ev.polish_level:
+        lang_parts.append(f"польский — {ev.polish_level}")
+    if ev and ev.english_level:
+        lang_parts.append(f"английский — {ev.english_level}")
+    if lang_parts:
+        lines.append(f"🌐 <b>Языки:</b> {escape_html(', '.join(lang_parts))}")
+
+    if ev and ev.missing_for_candidate:
+        missing_clean = [
+            _truncate_plain(item, max_missing_chars)
+            for item in ev.missing_for_candidate
+            if clean_whitespace(item)
+        ]
+        if missing_clean:
+            lines.append(f"⚠️ <b>Чего не хватает:</b> {escape_html('; '.join(missing_clean))}")
+
+    score = ev.score if ev else 0
+    lines.append(f"\n⭐ <b>Оценка:</b> {score}/10")
+
+    return "\n".join(lines)
+
+
+def format_vacancy_card(vacancy: Vacancy, max_len: int = TELEGRAM_MAX_MESSAGE_LEN) -> str:
+    """Форматирует карточку одной вакансии в безопасный HTML строго в пределах 4096 символов."""
+    budgets = (
+        (500, 220, 200, 200, 160),
+        (300, 140, 120, 160, 120),
+        (180, 90, 80, 120, 100),
+        (100, 60, 60, 80, 60),
+    )
+    rendered = ""
+    for summary_l, req_l, miss_l, title_l, comp_l in budgets:
+        rendered = _build_card_html(
+            vacancy,
+            max_summary_chars=summary_l,
+            max_req_chars=req_l,
+            max_missing_chars=miss_l,
+            max_title_chars=title_l,
+            max_company_chars=comp_l,
+        )
+        if len(rendered) <= max_len:
+            return rendered
+
+    # Крайний защитный случай (если max_len задан очень маленьким).
+    safe_title = escape_html(_truncate_plain(vacancy.title, 80))
+    safe_company = escape_html(_truncate_plain(vacancy.company or "не указана", 60))
+    score = vacancy.evaluation.score if vacancy.evaluation else 0
+    minimal = f"🎨 <b>{safe_title}</b>\n🏢 {safe_company}\n⭐ {score}/10"
+    if len(minimal) <= max_len:
+        return minimal
+    return escape_html(_truncate_plain(f"{vacancy.title} — {vacancy.company}", max_len))
+
+
+def build_open_button_markup(url: str) -> dict[str, Any] | None:
+    """Возвращает inline-кнопку «Открыть вакансию», если URL валиден."""
+    if not _is_valid_button_url(url):
+        return None
+    return {
+        "inline_keyboard": [
+            [{"text": "Открыть вакансию", "url": url.strip()}]
+        ]
+    }
+
+
+def _sort_key_vacancy(vacancy: Vacancy) -> tuple[int, int, str]:
+    score = vacancy.evaluation.score if vacancy.evaluation else 0
+    company_site_rank = 1 if vacancy.is_company_site else 0
+    date_rank = vacancy.date_iso or ""
+    return (score, company_site_rank, date_rank)
+
+
+def plan_telegram_delivery(
+    vacancies: list[Vacancy],
+    max_cards: int = DEFAULT_MAX_CARDS,
+    max_unknown_date: int = DEFAULT_MAX_UNKNOWN_DATE,
+) -> DeliveryPlan:
+    """Сортирует подходящие вакансии (лучшие первыми), ограничивает 25 карточек и до 5 без даты."""
+    dated = [v for v in vacancies if v.date_status != "unknown"]
+    unknown = [v for v in vacancies if v.date_status == "unknown"]
+
+    dated.sort(key=_sort_key_vacancy, reverse=True)
+    unknown.sort(key=_sort_key_vacancy, reverse=True)
+
+    unknown_capped = unknown[:max_unknown_date]
+    dated_cards = dated[:max_cards]
+    dated_overflow = dated[max_cards:]
+
+    remaining_card_slots = max(0, max_cards - len(dated_cards))
+    unknown_cards = unknown_capped[:remaining_card_slots]
+    unknown_overflow = unknown_capped[remaining_card_slots:]
+
+    return DeliveryPlan(
+        dated_cards=dated_cards,
+        unknown_cards=unknown_cards,
+        dated_overflow=dated_overflow,
+        unknown_overflow=unknown_overflow,
+    )
+
+
+def format_overflow_list_chunks(
+    dated_overflow: list[Vacancy],
+    unknown_overflow: list[Vacancy],
+    max_len: int = TELEGRAM_SAFE_LIST_LEN,
+) -> list[tuple[str, list[Vacancy]]]:
+    """Собирает остальные подходящие вакансии в один компактный список (разбивая только при > 4096)."""
+    total = len(dated_overflow) + len(unknown_overflow)
+    if total == 0:
+        return []
+
+    entries: list[tuple[str, Vacancy | None]] = [
+        (f"📋 <b>Остальные подходящие вакансии ({total})</b>", None),
+    ]
+
+    def _format_row(vac: Vacancy) -> str:
+        title = escape_html(_truncate_plain(vac.title, 110))
+        company = escape_html(_truncate_plain(vac.company or "Компания не указана", 80))
+        url = escape_html(vac.url.strip())
+        score = vac.evaluation.score if vac.evaluation else 0
+        if _is_valid_button_url(vac.url):
+            return f'• <a href="{url}">{title}</a> — {company} ({score}/10)'
+        return f"• {title} — {company} ({score}/10)"
+
+    for vac in dated_overflow:
+        entries.append((_format_row(vac), vac))
+
+    if unknown_overflow:
+        entries.append(("\n📅 <b>Дата неизвестна</b>", None))
+        for vac in unknown_overflow:
+            entries.append((_format_row(vac), vac))
+
+    chunks: list[tuple[str, list[Vacancy]]] = []
+    cur_lines: list[str] = []
+    cur_vacs: list[Vacancy] = []
+    cur_len = 0
+
+    for line, vac in entries:
+        addition = len(line) + (1 if cur_lines else 0)
+        if cur_lines and cur_len + addition > max_len:
+            chunks.append(("\n".join(cur_lines), cur_vacs))
+            cur_lines = [line]
+            cur_vacs = [vac] if vac is not None else []
+            cur_len = len(line)
+        else:
+            cur_lines.append(line)
+            if vac is not None:
+                cur_vacs.append(vac)
+            cur_len += addition
+
+    if cur_lines:
+        chunks.append(("\n".join(cur_lines), cur_vacs))
+
+    return chunks
+
+
+def format_empty_message(failed_sources: list[str] | None = None) -> str:
+    """Форматирует короткое сообщение, когда новых подходящих вакансий нет."""
+    text = "📭 Новых подходящих вакансий графического дизайнера не найдено."
+    if failed_sources:
+        safe_sources = escape_html(", ".join(failed_sources))
+        text += f"\n⚠️ Не удалось опросить источники: <b>{safe_sources}</b>."
+    return text
+
+
+def format_failed_sources_note(failed_sources: list[str]) -> str:
+    """Форматирует короткое предупреждение о сбойных источниках, если вакансии всё же нашлись."""
+    safe_sources = escape_html(", ".join(failed_sources))
+    return f"⚠️ В этом запуске были ошибки в источниках: <b>{safe_sources}</b>."
+
+
+def send_telegram_message(
+    bot_token: str,
+    chat_id: str,
+    text: str,
+    reply_markup: dict[str, Any] | None = None,
+    disable_web_page_preview: bool = True,
+    session: requests.Session | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    max_attempts: int = 5,
+) -> None:
+    """Отправляет одно HTML-сообщение в Telegram с учётом лимита 4096 символов и 429 retry_after."""
+    if len(text) > TELEGRAM_MAX_MESSAGE_LEN:
+        raise ValueError(f"Telegram message exceeds {TELEGRAM_MAX_MESSAGE_LEN} characters ({len(text)}).")
+
+    http = session or requests.Session()
+    api_url = f"https://api.telegram.org/bot{bot_token.strip()}/sendMessage"
+    payload: dict[str, Any] = {
+        "chat_id": chat_id.strip(),
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": disable_web_page_preview,
+    }
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+
+    retry_delays = (2, 5, 10, 20)
+    last_error = "unknown"
+
+    for attempt in range(1, max_attempts + 1):
+        try:
+            resp = http.post(api_url, json=payload, timeout=TELEGRAM_TIMEOUT_SECONDS)
+        except requests.RequestException as exc:
+            last_error = f"{type(exc).__name__}: {sanitize_log_text(exc)[:120]}"
+            if attempt >= max_attempts:
+                raise RuntimeError(f"Telegram network error: {last_error}") from exc
+            wait = retry_delays[min(attempt - 1, len(retry_delays) - 1)]
+            logger.warning("Telegram request error on attempt %d/%d; retrying in %ds.", attempt, max_attempts, wait)
+            sleep_fn(wait)
+            continue
+
+        if resp.status_code == 429:
+            retry_after = 5
+            try:
+                body = resp.json()
+                retry_after = int(((body.get("parameters") or {}).get("retry_after")) or 5)
+            except (ValueError, TypeError):
+                retry_after = 5
+            wait = max(1, retry_after) + 1
+            if attempt >= max_attempts:
+                raise RuntimeError(f"Telegram rate limit 429 persisted after {max_attempts} attempts.")
+            logger.warning("Telegram 429 rate limit; sleeping %ds before retry %d/%d.", wait, attempt, max_attempts)
+            sleep_fn(wait)
+            continue
+
+        if resp.status_code >= 500:
+            last_error = f"HTTP {resp.status_code}"
+            if attempt >= max_attempts:
+                raise RuntimeError(f"Telegram server error: {last_error}")
+            wait = retry_delays[min(attempt - 1, len(retry_delays) - 1)]
+            logger.warning("Telegram HTTP %d on attempt %d/%d; retrying in %ds.", resp.status_code, attempt, max_attempts, wait)
+            sleep_fn(wait)
+            continue
+
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise RuntimeError(f"Telegram invalid JSON response (HTTP {resp.status_code}).") from exc
+
+        if resp.status_code != 200 or not data.get("ok"):
+            desc = sanitize_log_text(data.get("description") or f"HTTP {resp.status_code}")
+            raise RuntimeError(f"Telegram sendMessage failed: {desc}")
+        return
+
+    raise RuntimeError(f"Telegram sendMessage failed: {last_error}")
+
+
+def deliver_vacancies(
+    vacancies: list[Vacancy],
+    bot_token: str,
+    chat_id: str,
+    config: dict[str, Any],
+    failed_sources: list[str] | None = None,
+    on_sent: Callable[[list[Vacancy]], None] | None = None,
+    session: requests.Session | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    between_messages_delay: float = DEFAULT_BETWEEN_MESSAGES_DELAY,
+) -> TelegramDeliveryResult:
+    """Отправляет все подходящие вакансии (или короткое пустое сообщение) в Telegram."""
+    limits = config.get("limits") or {}
+    max_cards = int(limits.get("max_telegram_cards") or DEFAULT_MAX_CARDS)
+    max_unknown = int(limits.get("max_unknown_date_per_run") or DEFAULT_MAX_UNKNOWN_DATE)
+
+    plan = plan_telegram_delivery(
+        vacancies=vacancies,
+        max_cards=max_cards,
+        max_unknown_date=max_unknown,
+    )
+    result = TelegramDeliveryResult()
+    http = session or requests.Session()
+    messages_sent = 0
+
+    def _pace() -> None:
+        nonlocal messages_sent
+        if messages_sent > 0 and between_messages_delay > 0:
+            sleep_fn(between_messages_delay)
+        messages_sent += 1
+
+    if plan.total_to_send == 0:
+        try:
+            send_telegram_message(
+                bot_token=bot_token,
+                chat_id=chat_id,
+                text=format_empty_message(failed_sources),
+                session=http,
+                sleep_fn=sleep_fn,
+            )
+        except Exception as exc:
+            result.all_succeeded = False
+            logger.error("Failed to send empty summary to Telegram (%s).", type(exc).__name__)
+        return result
+
+    try:
+        # 1. Карточки с известной датой (лучшие первыми).
+        for vac in plan.dated_cards:
+            _pace()
+            card_html = format_vacancy_card(vac)
+            markup = build_open_button_markup(vac.url)
+            send_telegram_message(
+                bot_token=bot_token,
+                chat_id=chat_id,
+                text=card_html,
+                reply_markup=markup,
+                session=http,
+                sleep_fn=sleep_fn,
+            )
+            result.sent_cards += 1
+            if on_sent:
+                on_sent([vac])
+
+        # 2. Отдельный блок «Дата неизвестна» (максимум 5 за запуск).
+        if plan.unknown_cards:
+            _pace()
+            send_telegram_message(
+                bot_token=bot_token,
+                chat_id=chat_id,
+                text="📅 <b>Дата неизвестна</b>",
+                session=http,
+                sleep_fn=sleep_fn,
+            )
+            for vac in plan.unknown_cards:
+                _pace()
+                card_html = format_vacancy_card(vac)
+                markup = build_open_button_markup(vac.url)
+                send_telegram_message(
+                    bot_token=bot_token,
+                    chat_id=chat_id,
+                    text=card_html,
+                    reply_markup=markup,
+                    session=http,
+                    sleep_fn=sleep_fn,
+                )
+                result.sent_cards += 1
+                result.sent_unknown_cards += 1
+                if on_sent:
+                    on_sent([vac])
+
+        # 3. Компактный список всех остальных подходящих вакансий (> 25).
+        overflow_chunks = format_overflow_list_chunks(
+            dated_overflow=plan.dated_overflow,
+            unknown_overflow=plan.unknown_overflow,
+        )
+        for chunk_text, chunk_vacancies in overflow_chunks:
+            _pace()
+            send_telegram_message(
+                bot_token=bot_token,
+                chat_id=chat_id,
+                text=chunk_text,
+                session=http,
+                sleep_fn=sleep_fn,
+            )
+            result.sent_list_items += len(chunk_vacancies)
+            if on_sent and chunk_vacancies:
+                on_sent(chunk_vacancies)
+
+        # 4. Уведомление об упавших источниках, если такие были.
+        if failed_sources:
+            _pace()
+            send_telegram_message(
+                bot_token=bot_token,
+                chat_id=chat_id,
+                text=format_failed_sources_note(failed_sources),
+                session=http,
+                sleep_fn=sleep_fn,
+            )
+    except Exception as exc:
+        result.all_succeeded = False
+        logger.error(
+            "Telegram delivery interrupted (%s): %s",
+            type(exc).__name__,
+            sanitize_log_text(exc)[:140],
+        )
+
+    logger.info(
+        "Telegram delivery finished: cards=%d (unknown_date=%d), list_items=%d, ok=%s.",
+        result.sent_cards,
+        result.sent_unknown_cards,
+        result.sent_list_items,
+        result.all_succeeded,
+    )
+    return result
