@@ -112,11 +112,46 @@ _PREFERRED_LEVEL_RE = re.compile(
     re.I,
 )
 
-# Релевантные корни для графического дизайна (защита от случайных не-дизайнерских вакансий)
-_DESIGN_RELEVANCE_RE = re.compile(
-    r"(grafik|graphic|projektant\w*\s+graf|social\s+media|thumbnail|miniatur|"
-    r"content\s+design|dtp|photoshop|illustrator|figma|blender|canva|"
-    r"baner|banner|plakat|poster|visual\s+design|kreacj|poligraf|sk[łl]ad\w*\s+komputer)",
+# Фразы про расписание/график работы, где польское слово "grafik" не означает дизайнера
+_SCHEDULE_GRAFIK_RE = re.compile(
+    r"(?:"
+    r"\b(?:elastyczn\w*|sta[łl]\w*|dogodn\w*|ruchom\w*|indywidualn\w*|zmianow\w*|ustalan\w*|dopasowan\w*|nienormowan\w*)\s+grafik\w*\b"
+    r"|"
+    r"\bgrafik\w*\s+(?:prac[yei]|zmian\w*|dy[zż]ur\w*|ustalan\w*|elastyczn\w*|sta[łl]\w*|dogodn\w*|ruchom\w*|godzin\w*|urlop\w*|zaj[eę][cć])\b"
+    r")",
+    re.I,
+)
+
+# Дизайнерская роль в названии вакансии (проверяется после удаления фраз про график работы)
+_DESIGN_TITLE_RE = re.compile(
+    r"(?:"
+    r"\bgrafik(?:a|iem|owi|u)?\b|"
+    r"\bgraphic\s+design\w*\b|"
+    r"\bprojektant\w*\s+graf\w*\b|"
+    r"\bsocial\s+media\s+design\w*\b|"
+    r"\bthumbnail\s+design\w*\b|"
+    r"\bcontent\s+design\w*\b|"
+    r"\bvisual\s+design\w*\b|"
+    r"\bdigital\s+design\w*\b|"
+    r"\boperator\s+dtp\b|\bdtp\b|"
+    r"\bsk[łl]ad\w*\s+komputer\w*\b"
+    r")",
+    re.I,
+)
+
+# Явные признаки графического дизайна в описании (одного слова "grafik" в описании недостаточно)
+_DESIGN_DESC_EXPLICIT_RE = re.compile(
+    r"(?:"
+    r"\bphotoshop\b|"
+    r"\billustrator\b|"
+    r"\bfigma\b|"
+    r"\bindesign\b|"
+    r"\bdtp\b|"
+    r"\bprojektowani[aeu]\s+graficzn\w*\b|"
+    r"\bgraphic\s+design\b|"
+    r"\badobe\s+creative\s+(?:cloud|suite)\b|"
+    r"\bcorel\s*draw\b"
+    r")",
     re.I,
 )
 
@@ -409,6 +444,22 @@ def extract_min_required_experience_years(text: str) -> tuple[int | None, bool]:
     return None, False
 
 
+def strip_schedule_grafik_phrases(text: str) -> str:
+    """Вырезает польские фразы о графике работы (elastyczny grafik, grafik pracy/zmian и т.д.)."""
+    if not text:
+        return ""
+    return clean_whitespace(_SCHEDULE_GRAFIK_RE.sub(" ", text))
+
+
+def has_graphic_design_relevance(title: str, description: str) -> bool:
+    """Проверяет, есть ли дизайнерская роль в названии ИЛИ явные признаки дизайна в описании."""
+    clean_title = strip_schedule_grafik_phrases(title)
+    if _DESIGN_TITLE_RE.search(clean_title):
+        return True
+    clean_desc = strip_schedule_grafik_phrases(description)
+    return bool(_DESIGN_DESC_EXPLICIT_RE.search(clean_desc))
+
+
 def check_role_and_level(vacancy: Vacancy, config: dict[str, Any]) -> tuple[bool, str | None, bool]:
     """Проверяет роль, исключения (UX/UI, CAD, senior, >2 лет опыта) и флаг 'можно попробовать'."""
     criteria = config.get("criteria") or {}
@@ -436,8 +487,8 @@ def check_role_and_level(vacancy: Vacancy, config: dict[str, Any]) -> tuple[bool
         if not strictly_more and min_years > max_exp_years:
             return False, "experience_over_2y", False
 
-    # 4. Проверка базовой релевантности графическому дизайну.
-    if not _DESIGN_RELEVANCE_RE.search(combined):
+    # 4. Проверка релевантности: дизайнерская роль в названии ИЛИ явные признаки дизайна в описании.
+    if not has_graphic_design_relevance(title, desc):
         return False, "not_graphic_design", False
 
     # 5. Пометка "можно попробовать": если уровень не указан или требуется опыт до 2 лет.
