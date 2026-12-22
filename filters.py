@@ -1,0 +1,571 @@
+"""Дешёвая фильтрация вакансий кодом до отправки в Gemini: свежесть, город/удалёнка, роль, уровень и дубли.
+Отсеивает закрытые, устаревшие (>45 дней), неподходящие по профилю и дублирующиеся вакансии с приоритетом сайта компании.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import re
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+from typing import Any
+from urllib.parse import urlparse
+
+from models import Vacancy, clean_whitespace
+from page_parser import has_closed_vacancy_text
+from storage import assign_vacancy_identity, normalize_text
+
+logger = logging.getLogger("design_jobs_radar")
+
+# Форматы работы (польский + английский)
+_NEGATED_REMOTE_RE = re.compile(
+    r"\b(brak\s+pracy\s+zdalnej|nie\s+oferujemy\s+pracy\s+zdalnej|"
+    r"praca\s+nie\s+jest\s+zdalna|bez\s+mo[zż]liwo[sś]ci\s+pracy\s+zdalnej|"
+    r"not\s+remote|no\s+remote|non-remote)\b",
+    re.I,
+)
+_REMOTE_CHOICE_RE = re.compile(
+    r"\b((?:100%\s*)?(?:zdaln[aei]|praca\s+zdalna|remote)\s*(?:lub|albo|/|or)\s*(?:hybryd\w*|stacjonar\w*|biur\w*|hybrid|on-?site|office)|"
+    r"(?:hybryd\w*|stacjonar\w*|hybrid|on-?site)\s*(?:lub|albo|/|or)\s*(?:100%\s*)?(?:w\s+pe[łl]ni\s+)?(?:zdaln[aei]|praca\s+zdalna|remote))\b",
+    re.I,
+)
+_HYBRID_RE = re.compile(
+    r"\b(hybrydow[aey]|praca\s+hybrydowa|tryb\s+hybrydowy|model\s+hybrydowy|"
+    r"hybrid|cz[eę][sś]ciowo\s+zdalnie|\d+\s*[-–]?\s*\d*\s*dni\s+w\s+biurze|"
+    r"days?\s+in\s+(?:the\s+)?office)\b",
+    re.I,
+)
+_REMOTE_RE = re.compile(
+    r"\b(100%\s*zdalni[ae]|w\s+pe[łl]ni\s+zdalni[ae]|praca\s+zdalna|tryb\s+zdalny|"
+    r"zdalnie|zdalna|ca[łl]a\s+polska\s+zdalnie|fully\s+remote|100%\s*remote|"
+    r"remote\s+work|remote\s+poland|work\s+from\s+home|home\s+office|remote)\b",
+    re.I,
+)
+_OFFICE_RE = re.compile(
+    r"\b(stacjonarn[aey]|praca\s+stacjonarna|tryb\s+stacjonarny|"
+    r"w\s+biurze|w\s+siedzibie|on-?site|in-?office)\b",
+    re.I,
+)
+
+# Зарубежные локации, которые нельзя принимать за удалёнку в Польше без явного указания Польши
+_FOREIGN_ONLY_RE = re.compile(
+    r"\b(united\s+states|usa\s+only|us\s+only|uk\s+only|united\s+kingdom|"
+    r"germany|deutschland|berlin|munich|m[uü]nchen|london|new\s+york|california|"
+    r"texas|canada\s+only|australia\s+only|france|paris|spain|madrid|barcelona|"
+    r"netherlands|amsterdam|switzerland|zurich)\b",
+    re.I,
+)
+_POLISH_TEXT_HINT_RE = re.compile(
+    r"\b(poszukujemy|wymagania|oferujemy|obowi[aą]zki|umowa\s+o\s+prac[eę]|"
+    r"umowa\s+zlecenie|wynagrodzenie|zdalnie|grafik|projektant|sta[zż]|praktyki|polska|poland)\b",
+    re.I,
+)
+
+# Исключаемые роли (проверяются по заголовку и при сильных маркерах в описании)
+_EXCLUDE_ROLE_TITLE_RE = re.compile(
+    r"(?:"
+    r"\bux\s*[/&+-]\s*ui\b|\bui\s*[/&+-]\s*ux\b|\bux\b|\bui\b|"
+    r"\bux\s+designer\b|\bui\s+designer\b|\bux\s+researcher\b|\bux\s+writer\b|"
+    r"\bprojektant\w*\s+ux\b|\bprojektant\w*\s+ui\b|\bui\s+artist\b|"
+    r"\bproduct\s+designer\b|\bprojektant\w*\s+produkt\w*(?:\s+cyfrow\w*)?\b|"
+    r"\bweb\s+developer\b|\bfront-?end\b|\bback-?end\b|\bfull-?stack\b|\bfullstack\b|"
+    r"\bsoftware\s+engineer\b|\bprogramist\w*\b|\bwordpress\s+developer\b|"
+    r"\barchitekt\w*\b|\bwn[eę]trz\w*\b|\binterior\s+design\w*\b|"
+    r"\b(?:auto)?cad\b|\barchicad\b|\brevit\b|\bsolidworks\b|\bbim\b|\bkonstruktor\w*\b"
+    r")",
+    re.I,
+)
+
+_EXCLUDE_ROLE_DESC_RE = re.compile(
+    r"(?:"
+    r"poszukujemy\s+(?:osoby\s+na\s+stanowisko\s+)?(?:ux/ui|ui/ux|ux\s+designer|ui\s+designer|product\s+designer|web\s+developer|architekt\w*)|"
+    r"stanowisko:\s*(?:ux/ui|ui/ux|product\s+designer|architekt\w*|projektant\s+wn[eę]trz|operator\s+cad)|"
+    r"projektowanie\s+wn[eę]trz|projekty\s+architektoniczne|dokumentacj[aęi]\s+cad|"
+    r"rysunk[ioów]+\s+technicz\w*\s+w\s+autocad|modelowanie\s+bim"
+    r")",
+    re.I,
+)
+
+# Исключаемый уровень (senior / lead / art director и т.п.)
+_EXCLUDE_SENIORITY_RE = re.compile(
+    r"\b("
+    r"senior|sr\.?\s+(?:graphic|grafik|designer|projektant)|"
+    r"starszy\s+(?:grafik|projektant|designer)|"
+    r"g[łl][oó]wny\s+(?:grafik|projektant)|"
+    r"lead|team\s+lead|design\s+lead|"
+    r"art\s+director|dyrektor\s+artystyczny|"
+    r"creative\s+director|dyrektor\s+kreatywny|"
+    r"head\s+of\s+design|principal|staff\s+designer"
+    r")\b",
+    re.I,
+)
+
+# Желаемый начальный уровень
+_PREFERRED_LEVEL_RE = re.compile(
+    r"\b("
+    r"sta[zż]\w*|praktyk\w*|junior|m[łl]odsz\w*|"
+    r"intern(?:ship)?|trainee|entry[\s-]+level|asystent\w*|"
+    r"bez\s+do[sś]wiadczenia|no\s+experience"
+    r")\b",
+    re.I,
+)
+
+# Релевантные корни для графического дизайна (защита от случайных не-дизайнерских вакансий)
+_DESIGN_RELEVANCE_RE = re.compile(
+    r"(grafik|graphic|projektant\w*\s+graf|social\s+media|thumbnail|miniatur|"
+    r"content\s+design|dtp|photoshop|illustrator|figma|blender|canva|"
+    r"baner|banner|plakat|poster|visual\s+design|kreacj|poligraf|sk[łl]ad\w*\s+komputer)",
+    re.I,
+)
+
+# Извлечение требуемых лет опыта (польский + английский)
+_EXP_STRICT_MORE_THAN_RE = re.compile(
+    r"(?:"
+    r"\b(?:powy[zż]ej|ponad|more\s+than|over|above)\s+(\d{1,2})\s*"
+    r"(?:lat[a]?|roku|rok|years?|yrs?)\s+"
+    r"(?:[a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ-]+\s+){0,3}"
+    r"(?:do[sś]wiadczeni\w*|experience|pracy|na\s+podobnym|komercyjn\w*|w\s+projektowaniu|w\s+agencji)"
+    r"|"
+    r"\b(?:do[sś]wiadczeni\w*|experience)\b[^.\n]{0,30}?\b"
+    r"(?:powy[zż]ej|ponad|more\s+than|over|above)\s+(\d{1,2})\s*"
+    r"(?:lat[a]?|roku|rok|years?|yrs?)\b"
+    r")",
+    re.I,
+)
+_EXP_MIN_YEARS_RE = re.compile(
+    r"\b(?:min\.?|minimum|co\s+najmniej|przynajmniej|od|at\s+least)\s+(\d{1,2})\s*"
+    r"(?:\+\s*)?(?:lat[a]?|roku|rok|years?|yrs?)\b"
+    r"(?:\s+(?:[a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ-]+\s+){0,3}"
+    r"(?:do[sś]wiadczeni\w*|experience|pracy|w\s+bran[zż]y|na\s+podobnym|komercyjn\w*|w\s+projektowaniu|w\s+agencji))",
+    re.I,
+)
+_EXP_PLUS_YEARS_RE = re.compile(
+    r"\b(\d{1,2})\s*\+\s*(?:lat[a]?|years?|yrs?)\b"
+    r"(?:\s+(?:[a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ-]+\s+){0,3}"
+    r"(?:do[sś]wiadczeni\w*|experience|pracy|w\s+bran[zż]y|na\s+podobnym|komercyjn\w*|in\s+graphic|in\s+design))",
+    re.I,
+)
+_EXP_RANGE_YEARS_RE = re.compile(
+    r"\b(\d{1,2})\s*[-–—]\s*(\d{1,2})\s*(?:lat[a]?|years?|yrs?)\b"
+    r"(?:\s+(?:[a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ-]+\s+){0,3}"
+    r"(?:do[sś]wiadczeni\w*|experience|pracy|w\s+bran[zż]y|na\s+podobnym|komercyjn\w*))",
+    re.I,
+)
+_EXP_DIRECT_YEARS_RE = re.compile(
+    r"\b(?:do[sś]wiadczeni\w*|experience)\b[^.\n]{0,40}?\b"
+    r"(?:(?:min\.?|minimum|co\s+najmniej|at\s+least)\s+)?(\d{1,2})\s*"
+    r"(?:\+|[-–—]\s*\d{1,2})?\s*(?:lat[a]?|roku|rok|years?|yrs?)\b",
+    re.I,
+)
+_EXP_SIMPLE_BEFORE_RE = re.compile(
+    r"\b(\d{1,2})\s*(?:lat[a]?|roku|rok|years?|yrs?)\s+"
+    r"(?:do[sś]wiadczeni\w*|komercyjnego\s+do[sś]wiadczeni\w*|of\s+experience|experience)\b",
+    re.I,
+)
+_EXP_UP_TO_RE = re.compile(
+    r"\b(?:do|up\s+to|maks\.?|max\.?)\s+(\d{1,2})\s*(?:lat[a]?|roku|rok|years?|yrs?)\s*"
+    r"(?:do[sś]wiadczeni\w*|experience)?\b",
+    re.I,
+)
+_COMPANY_AGE_RE = re.compile(
+    r"\b(na\s+rynku\s+(?:od\s+)?\d+\s+lat|dzia[łl]amy\s+(?:od\s+)?\d+\s+lat|"
+    r"ponad\s+\d+\s+lat\s+(?:na\s+rynku|istnienia|tradycji|historii)|"
+    r"over\s+\d+\s+years\s+(?:on\s+the\s+market|in\s+business))\b",
+    re.I,
+)
+
+# Даты в тексте для обнаружения явно старых страниц с date_status='unknown'
+_DEADLINE_DATE_RE = re.compile(
+    r"\b(?:aplikuj\s+do|zg[łl]oszenia\s+do|termin\s+(?:sk[łl]adania|aplikacji)[^0-9]{0,15}|"
+    r"oferta\s+wa[zż]na\s+do|wa[zż]ne\s+do|apply\s+by|deadline[^0-9]{0,15})"
+    r"(\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{4})",
+    re.I,
+)
+_POSTED_TEXT_DATE_RE = re.compile(
+    r"\b(?:opublikowano|dodano|data\s+publikacji|aktualizacja|zaktualizowano|posted\s+on|published\s+on)"
+    r"[^0-9]{0,15}(\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{4})",
+    re.I,
+)
+_OLD_RECRUITMENT_YEAR_RE = re.compile(
+    r"\b(?:rekrutacja|sta[zż]|praktyki|nab[oó]r|oferta\s+pracy|og[łl]oszenie|edycja|internship|hiring)"
+    r"\s+(?:(?:na\s+rok|w\s+roku|lato|wakacje|wiosna|jesie[nń]|zima|summer|winter|spring|fall)\s+)?"
+    r"(20\d{2})\b",
+    re.I,
+)
+
+
+@dataclass
+class FilterResult:
+    """Итог работы детерминированных фильтров: прошедшие вакансии, окончательно отсеянные хеши и статистика."""
+
+    kept: list[Vacancy] = field(default_factory=list)
+    definitively_rejected_hashes: set[str] = field(default_factory=set)
+    reason_counts: Counter[str] = field(default_factory=Counter)
+
+
+def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Вычисляет расстояние в километрах между двумя точками по формуле гаверсинуса."""
+    earth_r = 6371.0
+    d_lat = math.radians(lat2 - lat1)
+    d_lon = math.radians(lon2 - lon1)
+    a = (
+        math.sin(d_lat / 2) ** 2
+        + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(d_lon / 2) ** 2
+    )
+    return 2 * earth_r * math.asin(min(1.0, math.sqrt(a)))
+
+
+def detect_work_format(vacancy: Vacancy) -> str:
+    """Определяет формат работы (remote / hybrid / office / unknown) по полям и тексту вакансии."""
+    text = f"{vacancy.title} {vacancy.location} {vacancy.description}"
+
+    if _NEGATED_REMOTE_RE.search(text):
+        return "office"
+    if _REMOTE_CHOICE_RE.search(text):
+        return "remote"
+    if _HYBRID_RE.search(text):
+        return "hybrid"
+    if vacancy.work_format == "remote" or _REMOTE_RE.search(text):
+        return "remote"
+    if vacancy.work_format in ("office", "hybrid"):
+        return vacancy.work_format
+    if _OFFICE_RE.search(text):
+        return "office"
+    return "unknown"
+
+
+def _parse_date_string(raw: str) -> date | None:
+    raw = raw.strip()
+    for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%d/%m.%Y", "%d-%m-%Y"):
+        try:
+            return datetime.strptime(raw, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def is_text_obviously_old(text: str, today: date, max_age_days: int = 45) -> bool:
+    """Определяет, видно ли по тексту страницы без даты, что вакансия явно старая."""
+    if not text:
+        return False
+
+    for match in _DEADLINE_DATE_RE.finditer(text):
+        parsed = _parse_date_string(match.group(1))
+        if parsed and parsed < today:
+            return True
+
+    for match in _POSTED_TEXT_DATE_RE.finditer(text):
+        parsed = _parse_date_string(match.group(1))
+        if parsed and (today - parsed).days > max_age_days:
+            return True
+
+    cutoff_year = (today - timedelta(days=max_age_days)).year
+    for match in _OLD_RECRUITMENT_YEAR_RE.finditer(text):
+        year_val = int(match.group(1))
+        if 2000 <= year_val < cutoff_year:
+            return True
+
+    return False
+
+
+def check_freshness(
+    vacancy: Vacancy,
+    config: dict[str, Any],
+    today_utc: datetime | None = None,
+) -> tuple[bool, str | None]:
+    """Проверяет актуальность вакансии: закрытие, validThrough, 45 дней и старый текст."""
+    now = today_utc or datetime.now(timezone.utc)
+    today = now.date()
+    max_age_days = int((config.get("limits") or {}).get("max_age_days") or 45)
+
+    # Код 403 / таймаут (blocked_or_timeout) НЕ считается закрытой вакансией.
+    if vacancy.is_closed or vacancy.page_status == "closed":
+        return False, "closed_vacancy"
+
+    combined_text = f"{vacancy.title} {vacancy.description}"
+    if has_closed_vacancy_text(combined_text):
+        vacancy.is_closed = True
+        return False, "closed_vacancy"
+
+    if vacancy.valid_through_iso:
+        valid_until = _parse_date_string(vacancy.valid_through_iso)
+        if valid_until and valid_until < today:
+            return False, "expired_valid_through"
+
+    if vacancy.date_iso:
+        posted_date = _parse_date_string(vacancy.date_iso)
+        if posted_date:
+            age_days = (today - posted_date).days
+            if age_days > max_age_days:
+                return False, "too_old"
+            return True, None
+
+    # Даты нет: не угадываем, ставим unknown, но отбрасываем явно старые страницы по тексту.
+    vacancy.date_status = "unknown"
+    if is_text_obviously_old(combined_text, today=today, max_age_days=max_age_days):
+        return False, "old_page_text"
+
+    return True, None
+
+
+def is_in_wroclaw_area(vacancy: Vacancy, config: dict[str, Any]) -> bool:
+    """Проверяет, находится ли вакансия во Вроцлаве или в радиусе 26 км от него."""
+    geo = config.get("geography") or {}
+    radius_km = float(geo.get("target_radius_km") or 26)
+    coords = geo.get("target_coords") or {}
+    target_lat = float(coords.get("lat") or 51.1079)
+    target_lon = float(coords.get("lon") or 17.0385)
+
+    if vacancy.latitude is not None and vacancy.longitude is not None:
+        if haversine_km(vacancy.latitude, vacancy.longitude, target_lat, target_lon) <= radius_km:
+            return True
+
+    nearby = [normalize_text(c) for c in (geo.get("nearby_cities_26km") or []) if normalize_text(c)]
+    search_pool = normalize_text(f"{vacancy.location} {vacancy.title}")
+    if not vacancy.location:
+        search_pool = normalize_text(f"{vacancy.title} {vacancy.description[:1500]}")
+
+    for city_norm in nearby:
+        if re.search(rf"\b{re.escape(city_norm)}\b", search_pool):
+            return True
+
+    return False
+
+
+def _is_poland_relevant(vacancy: Vacancy, config: dict[str, Any]) -> bool:
+    """Проверяет, что удалённая вакансия относится к Польше, а не только к другой стране."""
+    geo = config.get("geography") or {}
+    poland_markers = [normalize_text(m) for m in (geo.get("poland_markers") or []) if normalize_text(m)]
+
+    loc_and_title = f"{vacancy.location} {vacancy.title}"
+    full_text = f"{loc_and_title} {vacancy.description[:1500]}"
+    norm_full = normalize_text(full_text)
+
+    has_poland_marker = any(re.search(rf"\b{re.escape(m)}\b", norm_full) for m in poland_markers)
+    host = (urlparse(vacancy.url).netloc or "").lower()
+    is_pl_domain = host.endswith(".pl") or host.startswith("pl.")
+    has_polish_text = bool(_POLISH_TEXT_HINT_RE.search(full_text))
+
+    if has_poland_marker or is_pl_domain or has_polish_text:
+        return True
+
+    if _FOREIGN_ONLY_RE.search(full_text):
+        return False
+
+    # Вакансии из pl.jooble.org и api.adzuna.com/.../pl уже ограничены Польшей.
+    return vacancy.source in ("jooble", "adzuna")
+
+
+def check_geography(vacancy: Vacancy, config: dict[str, Any]) -> tuple[bool, str | None]:
+    """Вроцлав + 26 км: любой формат; остальная Польша: только полностью удалённо."""
+    vacancy.work_format = detect_work_format(vacancy)
+
+    if is_in_wroclaw_area(vacancy, config):
+        return True, None
+
+    if vacancy.work_format != "remote":
+        return False, "location_not_wroclaw_or_remote"
+
+    if not _is_poland_relevant(vacancy, config):
+        return False, "outside_poland"
+
+    return True, None
+
+
+def extract_min_required_experience_years(text: str) -> tuple[int | None, bool]:
+    """Возвращает (минимально_требуемое_число_лет, строго_больше_этого_числа) из текста вакансии."""
+    if not text:
+        return None, False
+
+    # Убираем фразы про возраст самой компании ("działamy ponad 10 lat na rynku").
+    sanitized = _COMPANY_AGE_RE.sub(" ", text)
+
+    # 1. "powyżej 2 lat" / "ponad 2 lata" / "more than 2 years"
+    for match in _EXP_STRICT_MORE_THAN_RE.finditer(sanitized):
+        raw_num = match.group(1) or match.group(2)
+        if not raw_num:
+            continue
+        val = int(raw_num)
+        if val <= 20:
+            return val, True
+
+    candidates: list[int] = []
+    for pattern in (_EXP_MIN_YEARS_RE, _EXP_PLUS_YEARS_RE, _EXP_DIRECT_YEARS_RE, _EXP_SIMPLE_BEFORE_RE):
+        for match in pattern.finditer(sanitized):
+            val = int(match.group(1))
+            if 0 < val <= 20:
+                candidates.append(val)
+
+    for match in _EXP_RANGE_YEARS_RE.finditer(sanitized):
+        low = int(match.group(1))
+        if 0 < low <= 20:
+            candidates.append(low)
+
+    if candidates:
+        return max(candidates), False
+
+    return None, False
+
+
+def check_role_and_level(vacancy: Vacancy, config: dict[str, Any]) -> tuple[bool, str | None, bool]:
+    """Проверяет роль, исключения (UX/UI, CAD, senior, >2 лет опыта) и флаг 'можно попробовать'."""
+    criteria = config.get("criteria") or {}
+    max_exp_years = int(criteria.get("max_required_experience_years") or 2)
+
+    title = clean_whitespace(vacancy.title)
+    desc = clean_whitespace(vacancy.description)
+    combined = f"{title}\n{desc}"
+
+    # 1. Исключаемые роли (UX/UI, product designer, web dev, архитектура, интерьеры, CAD).
+    if _EXCLUDE_ROLE_TITLE_RE.search(title):
+        return False, "excluded_role", False
+    if _EXCLUDE_ROLE_DESC_RE.search(desc):
+        return False, "excluded_role", False
+
+    # 2. Исключаемый уровень (senior, lead, art director и т.д.).
+    if _EXCLUDE_SENIORITY_RE.search(title):
+        return False, "excluded_seniority", False
+
+    # 3. Опыт строго больше 2 лет.
+    min_years, strictly_more = extract_min_required_experience_years(combined)
+    if min_years is not None:
+        if strictly_more and min_years >= max_exp_years:
+            return False, "experience_over_2y", False
+        if not strictly_more and min_years > max_exp_years:
+            return False, "experience_over_2y", False
+
+    # 4. Проверка базовой релевантности графическому дизайну.
+    if not _DESIGN_RELEVANCE_RE.search(combined):
+        return False, "not_graphic_design", False
+
+    # 5. Пометка "можно попробовать": если уровень не указан или требуется опыт до 2 лет.
+    has_preferred_level = bool(_PREFERRED_LEVEL_RE.search(title))
+    has_up_to_exp = bool(_EXP_UP_TO_RE.search(combined))
+    needs_up_to_2y = (min_years is not None and min_years <= max_exp_years) or has_up_to_exp
+
+    try_note = (not has_preferred_level) or needs_up_to_2y
+    return True, None, try_note
+
+
+def _vacancy_priority_tuple(vacancy: Vacancy) -> tuple[int, int, int, int]:
+    """Приоритет при выборе лучшей копии дубля: сайт компании всегда главнее агрегатора."""
+    date_rank = {"published": 2, "updated": 1, "unknown": 0}.get(vacancy.date_status, 0)
+    return (
+        1 if vacancy.is_company_site else 0,
+        1 if vacancy.page_status == "ok" else 0,
+        date_rank,
+        len(vacancy.description or ""),
+    )
+
+
+def _merge_missing_fields(winner: Vacancy, other: Vacancy) -> None:
+    """Дополняет выбранную копию вакансии недостающими полями из дубля, не меняя URL победителя."""
+    if not winner.salary and other.salary:
+        winner.salary = other.salary
+    if not winner.contract_type and other.contract_type:
+        winner.contract_type = other.contract_type
+    if winner.date_status == "unknown" and other.date_iso:
+        winner.date_iso = other.date_iso
+        winner.date_status = other.date_status
+    if not winner.valid_through_iso and other.valid_through_iso:
+        winner.valid_through_iso = other.valid_through_iso
+    if winner.work_format == "unknown" and other.work_format != "unknown":
+        winner.work_format = other.work_format
+    if winner.latitude is None and other.latitude is not None:
+        winner.latitude = other.latitude
+        winner.longitude = other.longitude
+    if not winner.location and other.location:
+        winner.location = other.location
+    if len(other.description or "") > len(winner.description or "") and not winner.description:
+        winner.description = other.description
+
+
+def deduplicate_vacancies(vacancies: list[Vacancy]) -> tuple[list[Vacancy], int]:
+    """Удаляет дубли по нормализованным компания+должность+город, оставляя ссылку на сайт компании."""
+    groups: dict[str, list[Vacancy]] = {}
+    order: list[str] = []
+
+    for vac in vacancies:
+        vac.work_format = detect_work_format(vac)
+        assign_vacancy_identity(vac)
+        key = vac.seen_hash
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(vac)
+
+    deduped: list[Vacancy] = []
+    duplicates_removed = 0
+
+    for key in order:
+        cluster = groups[key]
+        any_closed = any(v.is_closed or v.page_status == "closed" for v in cluster)
+        cluster_sorted = sorted(cluster, key=_vacancy_priority_tuple, reverse=True)
+        winner = cluster_sorted[0]
+        for other in cluster_sorted[1:]:
+            _merge_missing_fields(winner, other)
+            duplicates_removed += 1
+        if any_closed:
+            winner.is_closed = True
+            winner.page_status = "closed"
+        deduped.append(winner)
+
+    return deduped, duplicates_removed
+
+
+def filter_vacancies(
+    vacancies: list[Vacancy],
+    seen: dict[str, str],
+    config: dict[str, Any],
+    today_utc: datetime | None = None,
+) -> FilterResult:
+    """Запускает полную детерминированную фильтрацию: дубли -> память seen -> свежесть -> география -> роль."""
+    result = FilterResult()
+    deduped, dup_count = deduplicate_vacancies(vacancies)
+    if dup_count:
+        result.reason_counts["duplicate"] = dup_count
+
+    for vac in deduped:
+        if vac.seen_hash in seen:
+            result.reason_counts["already_seen"] += 1
+            continue
+
+        fresh_ok, fresh_reason = check_freshness(vac, config=config, today_utc=today_utc)
+        if not fresh_ok:
+            reason = fresh_reason or "stale"
+            result.reason_counts[reason] += 1
+            if vac.page_status != "blocked_or_timeout":
+                result.definitively_rejected_hashes.add(vac.seen_hash)
+            continue
+
+        geo_ok, geo_reason = check_geography(vac, config=config)
+        if not geo_ok:
+            reason = geo_reason or "geography_mismatch"
+            result.reason_counts[reason] += 1
+            if vac.page_status != "blocked_or_timeout":
+                result.definitively_rejected_hashes.add(vac.seen_hash)
+            continue
+
+        role_ok, role_reason, try_note = check_role_and_level(vac, config=config)
+        if not role_ok:
+            reason = role_reason or "role_mismatch"
+            result.reason_counts[reason] += 1
+            if vac.page_status != "blocked_or_timeout":
+                result.definitively_rejected_hashes.add(vac.seen_hash)
+            continue
+
+        vac.try_note = try_note
+        result.kept.append(vac)
+
+    reasons_summary = ", ".join(
+        f"{k}={v}" for k, v in sorted(result.reason_counts.items())
+    ) or "none"
+    logger.info(
+        "Code filter finished: input=%d, kept=%d, dropped_reasons=(%s).",
+        len(vacancies),
+        len(result.kept),
+        reasons_summary,
+    )
+    return result
