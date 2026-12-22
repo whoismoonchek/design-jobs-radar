@@ -34,6 +34,7 @@ DEFAULT_BATCH_SIZE = 15
 DEFAULT_MAX_REQUESTS = 8
 DEFAULT_MAX_TOTAL_CALLS = 12
 DEFAULT_MAX_OUTPUT_TOKENS = 32000
+DEFAULT_REQUEST_TIMEOUT_MS = 180000
 DEFAULT_MIN_SCORE = 6
 MAX_DESC_CHARS_PER_VACANCY = 1800
 RETRY_DELAYS_SECONDS = (5, 15, 30, 60)
@@ -354,6 +355,17 @@ def _clean_str_list(value: Any, max_items: int) -> list[str]:
     return result
 
 
+def create_gemini_client(
+    api_key: str,
+    timeout_ms: int = DEFAULT_REQUEST_TIMEOUT_MS,
+) -> genai.Client:
+    """Создаёт клиент google-genai с таймаутом одного запроса через types.HttpOptions (в мс)."""
+    return genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=timeout_ms),
+    )
+
+
 def evaluate_vacancies(
     vacancies: list[Vacancy],
     api_key: str,
@@ -377,13 +389,16 @@ def evaluate_vacancies(
     to_evaluate = vacancies[:max_items]
     batch_result.unevaluated_count = max(0, len(vacancies) - len(to_evaluate))
 
-    ai_client = client or genai.Client(api_key=api_key)
+    timeout_ms = max(1000, int(limits.get("gemini_timeout_ms") or DEFAULT_REQUEST_TIMEOUT_MS))
+    http_options = types.HttpOptions(timeout=timeout_ms)
+    ai_client = client or create_gemini_client(api_key=api_key, timeout_ms=timeout_ms)
     schema = _build_response_schema()
     gen_config = types.GenerateContentConfig(
         response_mime_type="application/json",
         response_schema=schema,
         temperature=0.1,
         max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
+        http_options=http_options,
     )
 
     budget = GeminiCallBudget(max_calls=max_total_calls)
