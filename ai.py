@@ -230,12 +230,14 @@ def build_batch_prompt(batch: list[tuple[int, Vacancy]], config: dict[str, Any])
         salary = _sanitize_untrusted_field(vac.salary, 100) or "не указана"
         contract = _sanitize_untrusted_field(vac.contract_type, 100) or "не указан"
         desc = _sanitize_untrusted_field(vac.description, MAX_DESC_CHARS_PER_VACANCY)
+        format_note_line = "format_note: формат уточнить\n" if vac.format_check_note else ""
         blocks.append(
             f'<vacancy_data id="{item_id}">\n'
             f"title: {title}\n"
             f"company: {company}\n"
             f"location: {location}\n"
             f"detected_work_format: {vac.work_format}\n"
+            f"{format_note_line}"
             f"salary_from_api: {salary}\n"
             f"contract_from_api: {contract}\n"
             f"text: {desc}\n"
@@ -256,7 +258,9 @@ def build_batch_prompt(batch: list[tuple[int, Vacancy]], config: dict[str, Any])
         f"- Чего НЕ знает: {missing_skills}\n"
         f"- Опыт: {experience}\n"
         f"- Языки: {lang_str}\n"
-        "- География: Вроцлав + 26 км (офис, гибрид, удалённо) или остальная Польша только полностью удалённо.\n"
+        "- География: Вроцлав + 26 км (офис, гибрид, удалённо) или остальная Польша только полностью удалённо. "
+        "Если стоит пометка `format_note: формат уточнить` (место 'Polska' или не указано, формат не указан) — "
+        "не отклоняй только из-за отсутствия формата; отклоняй, только если в тексте явно указан офис/гибрид в другом городе.\n"
         "- Уровень: staż, praktyki, junior; если уровень не указан или нужно до 2 лет опыта — допускается.\n"
         "- Исключить (suitable=false, score <= 3): UX/UI, product designer, web developer, архитектура, интерьеры, "
         "CAD, senior, lead, art director, требование >2 лет коммерческого опыта, не-дизайнерские роли, курсы/статьи.\n\n"

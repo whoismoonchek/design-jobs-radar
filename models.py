@@ -46,6 +46,7 @@ class Vacancy:
     latitude: float | None = None
     longitude: float | None = None
     try_note: bool = False
+    format_check_note: bool = False
     is_closed: bool = False
     page_status: str = "ok"  # "ok" | "closed" | "blocked_or_timeout" | "robots_disallowed"
     dedup_key: str = ""

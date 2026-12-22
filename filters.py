@@ -393,20 +393,35 @@ def _is_poland_relevant(vacancy: Vacancy, config: dict[str, Any]) -> bool:
     return vacancy.source in ("jooble", "adzuna")
 
 
+_GENERIC_POLAND_LOCATIONS = {"", "polska", "poland", "cala polska", "pl"}
+
+
+def _is_generic_poland_or_empty_location(location: str | None) -> bool:
+    """Возвращает True, если локация пустая или указана только страна ('Polska' / 'Poland')."""
+    return normalize_text(location) in _GENERIC_POLAND_LOCATIONS
+
+
 def check_geography(vacancy: Vacancy, config: dict[str, Any]) -> tuple[bool, str | None]:
-    """Вроцлав + 26 км: любой формат; остальная Польша: только полностью удалённо."""
+    """Вроцлав + 26 км: любой формат; остальная Польша: удалённо; 'Polska'/пусто с неизвестным форматом -> 'формат уточнить'."""
     vacancy.work_format = detect_work_format(vacancy)
+    vacancy.format_check_note = False
 
     if is_in_wroclaw_area(vacancy, config):
         return True, None
 
-    if vacancy.work_format != "remote":
-        return False, "location_not_wroclaw_or_remote"
+    if vacancy.work_format == "remote":
+        if not _is_poland_relevant(vacancy, config):
+            return False, "outside_poland"
+        return True, None
 
-    if not _is_poland_relevant(vacancy, config):
-        return False, "outside_poland"
+    # Если место "Polska" или пустое, а формат неизвестен — пропускаем в Gemini с пометкой "формат уточнить".
+    if vacancy.work_format == "unknown" and _is_generic_poland_or_empty_location(vacancy.location):
+        if not _is_poland_relevant(vacancy, config):
+            return False, "outside_poland"
+        vacancy.format_check_note = True
+        return True, None
 
-    return True, None
+    return False, "location_not_wroclaw_or_remote"
 
 
 def extract_min_required_experience_years(text: str) -> tuple[int | None, bool]:

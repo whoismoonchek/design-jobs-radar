@@ -96,8 +96,12 @@ def _format_location_and_format(vacancy: Vacancy) -> str:
     city = clean_whitespace(vacancy.location) or "Польша"
     if ev and ev.work_format:
         fmt = clean_whitespace(ev.work_format)
-    else:
-        fmt = _WORK_FORMAT_RU.get(vacancy.work_format, "формат не указан")
+        if vacancy.format_check_note:
+            return f"{city} · {fmt} (формат уточнить)"
+        return f"{city} · {fmt}"
+    if vacancy.format_check_note:
+        return f"{city} · формат уточнить"
+    fmt = _WORK_FORMAT_RU.get(vacancy.work_format, "формат не указан")
     return f"{city} · {fmt}"
 
 
@@ -120,6 +124,8 @@ def _build_card_html(
     lines: list[str] = [title_line]
     if vacancy.try_note:
         lines.append("💡 <i>можно попробовать</i>")
+    if vacancy.format_check_note:
+        lines.append("🔎 <i>формат уточнить</i>")
 
     company = _truncate_plain(vacancy.company or "не указана", max_company_chars)
     loc_fmt = _truncate_plain(_format_location_and_format(vacancy), 180)
