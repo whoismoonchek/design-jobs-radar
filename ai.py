@@ -1,5 +1,5 @@
 """Пакетная оценка вакансий через Gemini (google-genai) со строгим JSON-ответом, повторами и защитой от инъекций.
-Отправляет пачки по 15 вакансий (не более 8 запросов за запуск) и сразу останавливается при дневном лимите 429.
+Отправляет пачки по 15 вакансий (max_output_tokens=32000), при обрезанном JSON делит пачку пополам и ограничивает все обращения 12 вызовами.
 """
 
 from __future__ import annotations
@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -21,6 +22,8 @@ logger = logging.getLogger("design_jobs_radar")
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 DEFAULT_BATCH_SIZE = 15
 DEFAULT_MAX_REQUESTS = 8
+DEFAULT_MAX_TOTAL_CALLS = 12
+DEFAULT_MAX_OUTPUT_TOKENS = 32000
 DEFAULT_MIN_SCORE = 6
 MAX_DESC_CHARS_PER_VACANCY = 1800
 RETRY_DELAYS_SECONDS = (5, 15, 30, 60)
@@ -28,6 +31,27 @@ RETRY_DELAYS_SECONDS = (5, 15, 30, 60)
 
 class GeminiDailyQuotaError(RuntimeError):
     """Исключение при исчерпании дневной квоты Gemini API (429 / RESOURCE_EXHAUSTED)."""
+
+
+class GeminiCallBudgetExhaustedError(RuntimeError):
+    """Исключение при достижении лимита обращений к Gemini за один запуск."""
+
+
+@dataclass
+class GeminiCallBudget:
+    """Счётчик всех обращений к Gemini API за запуск (включая повторы и разбитые пачки)."""
+
+    max_calls: int = DEFAULT_MAX_TOTAL_CALLS
+    used_calls: int = 0
+
+    def remaining(self) -> int:
+        return max(0, self.max_calls - self.used_calls)
+
+    def consume(self) -> bool:
+        if self.used_calls >= self.max_calls:
+            return False
+        self.used_calls += 1
+        return True
 
 
 @dataclass
@@ -86,10 +110,13 @@ def generate_with_retry(
     config: types.GenerateContentConfig,
     max_attempts: int = 5,
     sleep_fn: Any = time.sleep,
+    budget: GeminiCallBudget | None = None,
 ) -> Any:
-    """Вызывает Gemini с бэкоффом при 503/500/504 и минутном 429; сразу прерывает при дневном 429."""
+    """Вызывает Gemini с бэкоффом при 503/500/504 и минутном 429; сразу прерывает при дневном 429 или лимите вызовов."""
     last_exc: Exception | None = None
     for attempt in range(1, max_attempts + 1):
+        if budget is not None and not budget.consume():
+            raise GeminiCallBudgetExhaustedError("Gemini per-run call budget exhausted")
         try:
             return client.models.generate_content(
                 model=model,
@@ -109,6 +136,8 @@ def generate_with_retry(
             )
             if not is_transient or attempt >= max_attempts:
                 raise
+            if budget is not None and budget.remaining() <= 0:
+                raise GeminiCallBudgetExhaustedError("Gemini per-run call budget exhausted during retry") from exc
             wait_sec = RETRY_DELAYS_SECONDS[min(attempt - 1, len(RETRY_DELAYS_SECONDS) - 1)]
             logger.warning(
                 "Gemini transient error on attempt %d/%d (%s). Retrying in %ds...",
@@ -119,38 +148,6 @@ def generate_with_retry(
             )
             sleep_fn(wait_sec)
     raise last_exc  # pragma: no cover
-
-
-def generate_json_with_retry(
-    client: Any,
-    model: str,
-    contents: Any,
-    config: types.GenerateContentConfig,
-    json_retries: int = 2,
-    sleep_fn: Any = time.sleep,
-) -> dict[str, Any]:
-    """Вызывает Gemini и парсит JSON, повторяя запрос до json_retries раз при невалидном JSON."""
-    total_attempts = 1 + json_retries
-    for attempt in range(1, total_attempts + 1):
-        response = generate_with_retry(
-            client=client,
-            model=model,
-            contents=contents,
-            config=config,
-            sleep_fn=sleep_fn,
-        )
-        try:
-            return parse_json_response(getattr(response, "text", "") or "")
-        except json.JSONDecodeError:
-            if attempt >= total_attempts:
-                raise
-            logger.warning(
-                "Gemini returned invalid JSON on attempt %d/%d. Retrying request...",
-                attempt,
-                total_attempts,
-            )
-            sleep_fn(3)
-    raise RuntimeError("Unreachable")  # pragma: no cover
 
 
 def _sanitize_untrusted_field(value: str | None, max_chars: int) -> str:
@@ -312,17 +309,18 @@ def evaluate_vacancies(
     client: Any | None = None,
     sleep_fn: Any = time.sleep,
 ) -> AIEvaluationBatchResult:
-    """Оценивает вакансии в Gemini пачками по 15 штук (до 8 запросов за запуск) и фильтрует по оценке >= 6."""
+    """Оценивает вакансии в Gemini пачками по 15 штук (max 12 всех вызовов за запуск) и делит пачку при битом JSON."""
     batch_result = AIEvaluationBatchResult()
     if not vacancies:
         return batch_result
 
     limits = config.get("limits") or {}
     batch_size = max(1, int(limits.get("gemini_batch_size") or DEFAULT_BATCH_SIZE))
-    max_requests = max(1, int(limits.get("max_gemini_requests") or DEFAULT_MAX_REQUESTS))
+    max_planned_batches = max(1, int(limits.get("max_gemini_requests") or DEFAULT_MAX_REQUESTS))
+    max_total_calls = max(1, int(limits.get("max_gemini_total_calls") or DEFAULT_MAX_TOTAL_CALLS))
     min_score = int(limits.get("min_gemini_score") or DEFAULT_MIN_SCORE)
 
-    max_items = batch_size * max_requests
+    max_items = batch_size * max_planned_batches
     to_evaluate = vacancies[:max_items]
     batch_result.unevaluated_count = max(0, len(vacancies) - len(to_evaluate))
 
@@ -332,57 +330,99 @@ def evaluate_vacancies(
         response_mime_type="application/json",
         response_schema=schema,
         temperature=0.1,
-        max_output_tokens=8192,
+        max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
     )
 
-    total_batches = (len(to_evaluate) + batch_size - 1) // batch_size
+    budget = GeminiCallBudget(max_calls=max_total_calls)
+    work_queue: deque[list[tuple[int, Vacancy]]] = deque()
+    for start in range(0, len(to_evaluate), batch_size):
+        chunk = to_evaluate[start : start + batch_size]
+        work_queue.append([(start + offset + 1, vac) for offset, vac in enumerate(chunk)])
+
     logger.info(
-        "Starting Gemini evaluation: candidates=%d, planned_batches=%d (max_requests=%d, model=%s).",
+        "Starting Gemini evaluation: candidates=%d, planned_batches=%d (max_total_calls=%d, model=%s).",
         len(to_evaluate),
-        total_batches,
-        max_requests,
+        len(work_queue),
+        max_total_calls,
         model,
     )
 
-    for batch_idx in range(total_batches):
-        start = batch_idx * batch_size
-        chunk = to_evaluate[start : start + batch_size]
-        indexed_chunk = [(start + offset + 1, vac) for offset, vac in enumerate(chunk)]
-        id_to_vacancy = {item_id: vac for item_id, vac in indexed_chunk}
+    def _count_queued_items() -> int:
+        return sum(len(q) for q in work_queue)
 
+    while work_queue:
+        if budget.remaining() <= 0:
+            left = _count_queued_items()
+            batch_result.unevaluated_count += left
+            logger.warning(
+                "Gemini per-run call limit (%d) reached; %d candidate(s) deferred to next run.",
+                max_total_calls,
+                left,
+            )
+            if batch_result.evaluated_count == 0:
+                batch_result.failed = True
+            break
+
+        indexed_chunk = work_queue.popleft()
+        id_to_vacancy = {item_id: vac for item_id, vac in indexed_chunk}
         prompt = build_batch_prompt(indexed_chunk, config=config)
+
         try:
-            payload = generate_json_with_retry(
+            response = generate_with_retry(
                 client=ai_client,
                 model=model,
                 contents=prompt,
                 config=gen_config,
-                json_retries=2,
                 sleep_fn=sleep_fn,
+                budget=budget,
             )
-            batch_result.requests_used += 1
         except GeminiDailyQuotaError:
             batch_result.failed = True
             batch_result.daily_quota_exhausted = True
-            batch_result.unevaluated_count += len(to_evaluate) - start
+            batch_result.unevaluated_count += len(indexed_chunk) + _count_queued_items()
+            break
+        except GeminiCallBudgetExhaustedError:
+            batch_result.unevaluated_count += len(indexed_chunk) + _count_queued_items()
+            logger.warning(
+                "Gemini call limit (%d) reached during retries; remaining candidates stay unseen.",
+                max_total_calls,
+            )
+            if batch_result.evaluated_count == 0:
+                batch_result.failed = True
             break
         except Exception as exc:
             batch_result.failed = True
-            batch_result.unevaluated_count += len(to_evaluate) - start
+            batch_result.unevaluated_count += len(indexed_chunk) + _count_queued_items()
             logger.error(
-                "Gemini batch %d/%d failed (%s): %s",
-                batch_idx + 1,
-                total_batches,
+                "Gemini batch (size=%d) failed (%s): %s",
+                len(indexed_chunk),
                 type(exc).__name__,
                 sanitize_log_text(exc)[:180],
             )
             break
 
-        evaluations = payload.get("evaluations") if isinstance(payload, dict) else None
-        if not isinstance(evaluations, list):
-            batch_result.failed = True
-            batch_result.unevaluated_count += len(chunk)
-            logger.error("Gemini batch %d/%d returned no evaluations list.", batch_idx + 1, total_batches)
+        # Если JSON обрезан или невалиден — не повторяем тот же запрос, а делим пачку пополам.
+        try:
+            payload = parse_json_response(getattr(response, "text", "") or "")
+            evaluations = payload.get("evaluations")
+            if not isinstance(evaluations, list):
+                raise json.JSONDecodeError("Missing evaluations array", "", 0)
+        except json.JSONDecodeError:
+            if len(indexed_chunk) > 1:
+                mid = len(indexed_chunk) // 2
+                left_half = indexed_chunk[:mid]
+                right_half = indexed_chunk[mid:]
+                logger.warning(
+                    "Gemini returned invalid/truncated JSON for batch of %d; splitting into %d + %d.",
+                    len(indexed_chunk),
+                    len(left_half),
+                    len(right_half),
+                )
+                work_queue.appendleft(right_half)
+                work_queue.appendleft(left_half)
+            else:
+                batch_result.unevaluated_count += 1
+                logger.warning("Gemini returned invalid JSON for single-item batch; leaving item unseen.")
             continue
 
         seen_in_response: set[int] = set()
@@ -430,9 +470,14 @@ def evaluate_vacancies(
         if missing_in_batch > 0:
             batch_result.unevaluated_count += missing_in_batch
 
+    if batch_result.evaluated_count == 0 and to_evaluate:
+        batch_result.failed = True
+
+    batch_result.requests_used = budget.used_calls
     logger.info(
-        "Gemini evaluation finished: requests=%d, evaluated=%d, suitable=%d, rejected=%d, unevaluated=%d, failed=%s.",
+        "Gemini evaluation finished: calls=%d/%d, evaluated=%d, suitable=%d, rejected=%d, unevaluated=%d, failed=%s.",
         batch_result.requests_used,
+        max_total_calls,
         batch_result.evaluated_count,
         len(batch_result.suitable),
         len(batch_result.rejected_hashes),

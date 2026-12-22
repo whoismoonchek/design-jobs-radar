@@ -15,6 +15,7 @@
     "max_links_per_listing_page": 10,
     "gemini_batch_size": 15,
     "max_gemini_requests": 8,
+    "max_gemini_total_calls": 12,
     "min_gemini_score": 6,
     "max_telegram_cards": 25,
     "max_unknown_date_per_run": 5
