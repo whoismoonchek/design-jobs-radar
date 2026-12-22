@@ -21,6 +21,7 @@ TELEGRAM_MAX_MESSAGE_LEN = 4096
 TELEGRAM_SAFE_LIST_LEN = 3950
 TELEGRAM_TIMEOUT_SECONDS = 20
 DEFAULT_MAX_CARDS = 25
+DEFAULT_MAX_UNRATED_ITEMS = 30
 DEFAULT_MAX_UNKNOWN_DATE = 5
 DEFAULT_BETWEEN_MESSAGES_DELAY = 0.35
 
@@ -306,19 +307,132 @@ def format_overflow_list_chunks(
     return chunks
 
 
-def format_empty_message(failed_sources: list[str] | None = None) -> str:
+def format_empty_message(
+    failed_sources: list[str] | None = None,
+    deferred_count: int = 0,
+) -> str:
     """Форматирует короткое сообщение, когда новых подходящих вакансий нет."""
-    text = "📭 Новых подходящих вакансий графического дизайнера не найдено."
+    if deferred_count > 0:
+        text = (
+            "📭 Среди оценённых вакансий подходящих не найдено.\n"
+            f"⏳ Gemini оценил только часть: отложено до следующего запуска — <b>{deferred_count}</b>."
+        )
+    else:
+        text = "📭 Новых подходящих вакансий графического дизайнера не найдено."
     if failed_sources:
         safe_sources = escape_html(", ".join(failed_sources))
         text += f"\n⚠️ Не удалось опросить источники: <b>{safe_sources}</b>."
     return text
 
 
-def format_failed_sources_note(failed_sources: list[str]) -> str:
-    """Форматирует короткое предупреждение о сбойных источниках, если вакансии всё же нашлись."""
-    safe_sources = escape_html(", ".join(failed_sources))
-    return f"⚠️ В этом запуске были ошибки в источниках: <b>{safe_sources}</b>."
+def format_failed_sources_note(
+    failed_sources: list[str] | None = None,
+    deferred_count: int = 0,
+) -> str:
+    """Форматирует короткую заметку об отложенных вакансиях и/или сбойных источниках."""
+    parts: list[str] = []
+    if deferred_count > 0:
+        parts.append(
+            f"⏳ Gemini оценил только часть вакансий: отложено до следующего запуска — <b>{deferred_count}</b>."
+        )
+    if failed_sources:
+        safe_sources = escape_html(", ".join(failed_sources))
+        parts.append(f"⚠️ В этом запуске были ошибки в источниках: <b>{safe_sources}</b>.")
+    return "\n".join(parts)
+
+
+def format_unrated_vacancies_chunks(
+    vacancies: list[Vacancy],
+    failed_sources: list[str] | None = None,
+    max_items: int = DEFAULT_MAX_UNRATED_ITEMS,
+    max_len: int = TELEGRAM_SAFE_LIST_LEN,
+) -> list[str]:
+    """Формирует сообщение «Gemini недоступен, вакансии без оценки» и список до 30 вакансий."""
+    shown = vacancies[:max_items]
+    extra_count = max(0, len(vacancies) - len(shown))
+
+    lines: list[str] = ["⚠️ <b>Gemini недоступен, вакансии без оценки</b>"]
+    if not shown:
+        lines.append("Новых кандидатов после фильтрации не найдено.")
+    else:
+        for vac in shown:
+            title = escape_html(_truncate_plain(vac.title, 100))
+            company = escape_html(_truncate_plain(vac.company or "Компания не указана", 70))
+            city = escape_html(_truncate_plain(vac.location or "Польша", 50))
+            url = escape_html(vac.url.strip())
+            if _is_valid_button_url(vac.url):
+                lines.append(f'• <a href="{url}">{title}</a> — {company}, {city}')
+            else:
+                lines.append(f"• {title} — {company}, {city}")
+
+    if extra_count > 0:
+        lines.append(f"\n… и ещё <b>{extra_count}</b> вакансий отложено до следующего запуска.")
+    if failed_sources:
+        safe_sources = escape_html(", ".join(failed_sources))
+        lines.append(f"\n⚠️ Также были ошибки в источниках: <b>{safe_sources}</b>.")
+
+    chunks: list[str] = []
+    cur_lines: list[str] = []
+    cur_len = 0
+    for line in lines:
+        addition = len(line) + (1 if cur_lines else 0)
+        if cur_lines and cur_len + addition > max_len:
+            chunks.append("\n".join(cur_lines))
+            cur_lines = [line]
+            cur_len = len(line)
+        else:
+            cur_lines.append(line)
+            cur_len += addition
+    if cur_lines:
+        chunks.append("\n".join(cur_lines))
+    return chunks
+
+
+def deliver_unrated_vacancies(
+    vacancies: list[Vacancy],
+    bot_token: str,
+    chat_id: str,
+    config: dict[str, Any],
+    failed_sources: list[str] | None = None,
+    session: requests.Session | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    between_messages_delay: float = DEFAULT_BETWEEN_MESSAGES_DELAY,
+) -> bool:
+    """Отправляет в Telegram список до 30 вакансий без оценки, когда все модели Gemini недоступны."""
+    limits = config.get("limits") or {}
+    max_items = max(1, int(limits.get("max_unrated_list_items") or DEFAULT_MAX_UNRATED_ITEMS))
+    chunks = format_unrated_vacancies_chunks(
+        vacancies=vacancies,
+        failed_sources=failed_sources,
+        max_items=max_items,
+    )
+    http = session or requests.Session()
+    try:
+        for idx, chunk in enumerate(chunks):
+            if idx > 0 and between_messages_delay > 0:
+                sleep_fn(between_messages_delay)
+            send_telegram_message(
+                bot_token=bot_token,
+                chat_id=chat_id,
+                text=chunk,
+                session=http,
+                sleep_fn=sleep_fn,
+            )
+    except Exception as exc:
+        logger.error(
+            "Failed to deliver unrated vacancies list to Telegram (%s): %s",
+            type(exc).__name__,
+            sanitize_log_text(exc)[:140],
+        )
+        return False
+
+    logger.info(
+        "Telegram unrated fallback delivered: shown=%d, total_candidates=%d, messages=%d.",
+        min(len(vacancies), max_items),
+        len(vacancies),
+        len(chunks),
+    )
+    return True
 
 
 def send_telegram_message(
@@ -403,6 +517,7 @@ def deliver_vacancies(
     chat_id: str,
     config: dict[str, Any],
     failed_sources: list[str] | None = None,
+    deferred_count: int = 0,
     on_sent: Callable[[list[Vacancy]], None] | None = None,
     session: requests.Session | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
@@ -433,7 +548,7 @@ def deliver_vacancies(
             send_telegram_message(
                 bot_token=bot_token,
                 chat_id=chat_id,
-                text=format_empty_message(failed_sources),
+                text=format_empty_message(failed_sources, deferred_count=deferred_count),
                 session=http,
                 sleep_fn=sleep_fn,
             )
@@ -505,13 +620,13 @@ def deliver_vacancies(
             if on_sent and chunk_vacancies:
                 on_sent(chunk_vacancies)
 
-        # 4. Уведомление об упавших источниках, если такие были.
-        if failed_sources:
+        # 4. Уведомление об отложенных вакансиях и/или упавших источниках.
+        if failed_sources or deferred_count > 0:
             _pace()
             send_telegram_message(
                 bot_token=bot_token,
                 chat_id=chat_id,
-                text=format_failed_sources_note(failed_sources),
+                text=format_failed_sources_note(failed_sources=failed_sources, deferred_count=deferred_count),
                 session=http,
                 sleep_fn=sleep_fn,
             )

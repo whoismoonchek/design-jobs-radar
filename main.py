@@ -32,7 +32,7 @@ from storage import (
     record_last_run,
     save_seen,
 )
-from telegram import deliver_vacancies
+from telegram import deliver_unrated_vacancies, deliver_vacancies
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
@@ -192,7 +192,7 @@ def run_pipeline(
     # 5. Пакетная оценка через Gemini
     suitable_vacancies: list[Vacancy] = []
     ai_failed = False
-    ai_daily_quota = False
+    deferred_count = 0
 
     if filter_result.kept:
         prioritized = _prioritize_for_ai(filter_result.kept)
@@ -203,7 +203,7 @@ def run_pipeline(
             config=config,
         )
         ai_failed = ai_result.failed
-        ai_daily_quota = ai_result.daily_quota_exhausted
+        deferred_count = int(getattr(ai_result, "unevaluated_count", 0) or 0)
         suitable_vacancies = ai_result.suitable
 
         # В seen записываем только вакансии, которые Gemini реально оценил и окончательно отклонил.
@@ -212,14 +212,21 @@ def run_pipeline(
             if added_ai_rejected:
                 save_seen(seen, seen_path)
 
-        if ai_daily_quota and not suitable_vacancies:
-            logger.error("Aborting run due to Gemini daily quota exhaustion; unevaluated vacancies remain unseen.")
+        all_unavailable = bool(getattr(ai_result, "all_models_unavailable", False)) or (
+            ai_failed and ai_result.evaluated_count == 0 and not suitable_vacancies
+        )
+        if all_unavailable:
+            logger.error(
+                "All Gemini models unavailable; sending unrated list (up to 30) without writing seen.json or last_run.txt."
+            )
+            deliver_unrated_vacancies(
+                vacancies=prioritized,
+                bot_token=telegram_bot_token,
+                chat_id=telegram_chat_id,
+                config=config,
+                failed_sources=failed_sources,
+            )
             return 1
-        if ai_failed and not suitable_vacancies:
-            logger.error("Aborting run due to Gemini failure; unevaluated vacancies remain unseen.")
-            return 1
-        if ai_failed:
-            failed_sources.append("Gemini (часть вакансий отложена до следующего запуска)")
 
     # 6. Отправка в Telegram с записью в seen строго после успешной отправки каждой карточки/группы
     def _on_vacancies_sent(sent_batch: list[Vacancy]) -> None:
@@ -233,6 +240,7 @@ def run_pipeline(
         chat_id=telegram_chat_id,
         config=config,
         failed_sources=failed_sources,
+        deferred_count=deferred_count,
         on_sent=_on_vacancies_sent,
     )
 
@@ -241,7 +249,10 @@ def run_pipeline(
         return 1
 
     if ai_failed:
-        logger.warning("Run partially completed (Gemini failed mid-run); last_run.txt not updated.")
+        logger.warning(
+            "Run partially completed (Gemini evaluated part, deferred=%d); last_run.txt not updated.",
+            deferred_count,
+        )
         return 1
 
     ts = record_last_run(published_at=current_utc, path=last_run_path)
