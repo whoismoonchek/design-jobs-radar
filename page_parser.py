@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import codecs
 import json
 import logging
 import re
@@ -267,6 +268,74 @@ class _SimpleHTMLInspector(HTMLParser):
             self.h1_parts.append(data)
         if self._in_a:
             self._a_text_buf.append(data)
+
+
+_HEADER_CHARSET_RE = re.compile(r"charset\s*=\s*[\"']?([A-Za-z0-9._-]+)", re.I)
+_META_CHARSET_RE = re.compile(
+    rb"<meta[^>]+charset\s*=\s*[\"']?\s*([A-Za-z0-9._-]+)",
+    re.I,
+)
+
+
+def _is_valid_encoding(name: str | None) -> bool:
+    if not name:
+        return False
+    try:
+        codecs.lookup(name.strip())
+        return True
+    except LookupError:
+        return False
+
+
+def detect_html_encoding(
+    content_bytes: bytes,
+    content_type_header: str = "",
+    apparent_encoding: str | None = None,
+) -> str:
+    """Определяет кодировку HTML: заголовок Content-Type -> meta charset -> apparent_encoding -> UTF-8."""
+    # 1. Явный charset в HTTP-заголовке Content-Type (без ложного ISO-8859-1 от requests).
+    if content_type_header:
+        header_match = _HEADER_CHARSET_RE.search(content_type_header)
+        if header_match:
+            enc = header_match.group(1).strip()
+            if _is_valid_encoding(enc):
+                return enc
+
+    # 2. <meta charset="..."> или <meta http-equiv="Content-Type" content="...; charset=...">
+    if content_bytes:
+        head_chunk = content_bytes[:4096]
+        meta_match = _META_CHARSET_RE.search(head_chunk)
+        if meta_match:
+            enc = meta_match.group(1).decode("ascii", errors="ignore").strip()
+            if _is_valid_encoding(enc):
+                return enc
+
+    # 3. apparent_encoding (например, из charset_normalizer в requests)
+    if apparent_encoding and _is_valid_encoding(apparent_encoding):
+        return apparent_encoding.strip()
+
+    # 4. По умолчанию UTF-8
+    return "utf-8"
+
+
+def decode_response_html(resp: Any) -> str:
+    """Декодирует тело HTTP-ответа с правильной кодировкой, чтобы не ломать польские диакритики."""
+    raw_content = getattr(resp, "content", None)
+    if isinstance(raw_content, (bytes, bytearray)):
+        raw_bytes = bytes(raw_content)
+        headers = getattr(resp, "headers", None) or {}
+        content_type = str(headers.get("Content-Type") or headers.get("content-type") or "")
+        apparent = getattr(resp, "apparent_encoding", None)
+        encoding = detect_html_encoding(
+            content_bytes=raw_bytes,
+            content_type_header=content_type,
+            apparent_encoding=apparent if isinstance(apparent, str) else None,
+        )
+        try:
+            return raw_bytes.decode(encoding, errors="replace")
+        except LookupError:
+            return raw_bytes.decode("utf-8", errors="replace")
+    return str(getattr(resp, "text", "") or "")
 
 
 def has_closed_vacancy_text(text: str | None) -> bool:
@@ -801,9 +870,10 @@ class DomainPoliteFetcher:
             )
 
         final_url = normalize_http_url(resp.url) or url
+        html_text = decode_response_html(resp)
         return parse_html_page(
             url=final_url,
-            html_text=resp.text,
+            html_text=html_text,
             fallback_title=fallback_title,
             max_links_per_listing=max_links_per_listing,
         )
