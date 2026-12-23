@@ -388,14 +388,25 @@ def build_batch_prompt(batch: list[tuple[int, Vacancy]], config: dict[str, Any])
         "- Уровень: staż, praktyki, junior; если уровень не указан или нужно до 2 лет опыта — допускается.\n"
         "- Исключить (suitable=false, score <= 3): UX/UI, product designer, web developer, архитектура, интерьеры, "
         "CAD, senior, lead, art director, требование >2 лет коммерческого опыта, не-дизайнерские роли, курсы/статьи.\n\n"
+        "ПРАВИЛА СВЕРКИ И ОЦЕНКИ:\n"
+        "- Сравни КАЖДОЕ требование вакансии с профилем кандидата из списка выше (навыки, отсутствующие программы, опыт, языки).\n"
+        "- В `missing_for_candidate` обязательно перечисляй ВСЕ конкретные пробелы кандидата: отсутствующие программы "
+        "(напр. InDesign, After Effects, Premiere Pro, CorelDRAW), рекламные кабинеты (Meta Ads, TikTok Ads, Google Ads), "
+        "требование опыта работы в компании/агентстве (у кандидата 3 года фриланса без работы в компании), "
+        "требуемый уровень языка выше профиля кандидата (польский B1, английский A2). "
+        "Ставь `null` ТОЛЬКО если реальных пробелов правда нет.\n"
+        "- Строгая шкала `score` (0–10):\n"
+        "  • 9–10: ТОЛЬКО если пробелов нет вообще (`missing_for_candidate` = null) и отличное совпадение по задачам, уровню и локации.\n"
+        "  • 7–8: при 1–2 некритичных пробелах (основные задачи и навыки совпадают).\n"
+        "  • 6 и ниже: при серьёзных пробелах (обязательный InDesign/After Effects/Meta или TikTok Ads, строгий опыт в компании, английский B2+ при A2 и т.п.); 0–5 — вакансия не подходит.\n\n"
         "ПРАВИЛА ЗАПОЛНЕНИЯ JSON ДЛЯ КАЖДОЙ ВАКАНСИИ:\n"
         "- `id`: точный числовой id из атрибута тега <vacancy_data>.\n"
-        "- `suitable`: true, если вакансия реально подходит кандидату (даже с небольшим пробелом, напр. InDesign или B2), иначе false.\n"
-        "- `score`: целое число 0–10 (8–10: сильное совпадение по навыкам, уровню и локации; 6–7: можно откликнуться, есть небольшие пробелы; 0–5: не подходит).\n"
+        "- `suitable`: true, если вакансия реально подходит кандидату (даже с небольшими пробелами), иначе false.\n"
+        "- `score`: целое число 0–10 строго по шкале выше.\n"
         "- `title_ru`: точный и естественный перевод должности на русский.\n"
         "- `summary_ru`: суть работы ОДНИМ коротким предложением на русском, строго по тексту вакансии.\n"
         "- `requirements`: массив до 4 главных требований из текста на русском (если требований в тексте нет — пустой массив []).\n"
-        "- `missing_for_candidate`: массив того, чего кандидату не хватает по сравнению с текстом вакансии (например: 'InDesign', 'Опыт в компании от 1 года', 'Английский B2'), либо null, если пробелов по тексту нет.\n"
+        "- `missing_for_candidate`: массив конкретных пробелов кандидата (программы, рекламные кабинеты Meta/TikTok Ads, опыт в компании, уровень языка), либо `null`, только если пробелов правда нет.\n"
         "- `polish_level`: уровень польского — ТОЛЬКО `A1`, `A2`, `B1`, `B2`, `C1`, `C2`, `'свободный'` или `'родной'`, если уровень явно указан в тексте; иначе строго `null` (НИКОГДА не пиши название языка вроде 'Polski' или 'Polish').\n"
         "- `english_level`: уровень английского — ТОЛЬКО `A1`, `A2`, `B1`, `B2`, `C1`, `C2`, `'свободный'` или `'родной'`, если уровень явно указан в тексте; иначе строго `null` (НИКОГДА не пиши название языка вроде 'English' или 'Angielski').\n"
         "- `salary`: зарплата ТОЛЬКО если явно указана в тексте или salary_from_api, иначе строго null.\n"
@@ -441,7 +452,7 @@ def _clean_str_list(value: Any, max_items: int) -> list[str]:
     result: list[str] = []
     for entry in value:
         cleaned = clean_whitespace(str(entry or ""))
-        if cleaned and cleaned.lower() not in ("null", "none"):
+        if cleaned and cleaned.lower() not in ("null", "none", "нет", "отсутствуют", "пробелов нет", "—", "-"):
             result.append(cleaned)
         if len(result) >= max_items:
             break
@@ -686,13 +697,18 @@ def evaluate_vacancies(
                 score = 0
             suitable = bool(entry.get("suitable"))
 
+            missing_list = _clean_str_list(entry.get("missing_for_candidate"), max_items=6)
+            # Оценка 9–10 допустима только при отсутствии пробелов.
+            if missing_list and score >= 9:
+                score = 8
+
             ev = EvaluationResult(
                 suitable=suitable,
                 score=score,
                 title_ru=clean_whitespace(str(entry.get("title_ru") or "")) or vac.title,
                 summary_ru=clean_whitespace(str(entry.get("summary_ru") or "")),
                 requirements=_clean_str_list(entry.get("requirements"), max_items=4),
-                missing_for_candidate=_clean_str_list(entry.get("missing_for_candidate"), max_items=5),
+                missing_for_candidate=missing_list,
                 polish_level=normalize_language_level(entry.get("polish_level")),
                 english_level=normalize_language_level(entry.get("english_level")),
                 salary=_clean_nullable_str(entry.get("salary")) or vac.salary,

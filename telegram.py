@@ -270,8 +270,15 @@ def format_vacancy_card(vacancy: Vacancy, max_len: int = TELEGRAM_MAX_MESSAGE_LE
     # Крайний защитный случай (если max_len задан очень маленьким).
     safe_title = escape_html(_truncate_plain(vacancy.title, 80))
     safe_company = escape_html(_truncate_plain(vacancy.company or "не указана", 60))
-    score = vacancy.evaluation.score if vacancy.evaluation else 0
-    minimal = f"🎨 <b>{safe_title}</b>\n🏢 {safe_company}\n⭐ {score}/10"
+    ev = vacancy.evaluation
+    score = ev.score if ev else 0
+    minimal_lines = [f"🎨 <b>{safe_title}</b>", f"🏢 {safe_company}"]
+    if ev and ev.missing_for_candidate:
+        miss_items = [_truncate_plain(m, 50) for m in ev.missing_for_candidate if clean_whitespace(m)]
+        if miss_items:
+            minimal_lines.append(f"⚠️ <b>Чего не хватает:</b> {escape_html('; '.join(miss_items[:3]))}")
+    minimal_lines.append(f"⭐ {score}/10")
+    minimal = "\n".join(minimal_lines)
     if len(minimal) <= max_len:
         return minimal
     return escape_html(_truncate_plain(f"{vacancy.title} — {vacancy.company}", max_len))
