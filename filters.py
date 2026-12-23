@@ -15,9 +15,37 @@ from urllib.parse import urlparse
 
 from models import Vacancy, clean_whitespace
 from page_parser import has_closed_vacancy_text
+from sources import host_matches_excluded
 from storage import assign_vacancy_identity, normalize_text
 
 logger = logging.getLogger("design_jobs_radar")
+
+DEFAULT_FREELANCE_DOMAINS: tuple[str, ...] = (
+    "freelancer.com",
+    "freelancer.pl",
+    "upwork.com",
+    "fiverr.com",
+    "useme.com",
+    "oferia.pl",
+    "peopleperhour.com",
+    "guru.com",
+)
+_FREELANCE_COMPANY_NAMES = {
+    "freelancer",
+    "freelancer com",
+    "freelancer pl",
+    "upwork",
+    "upwork com",
+    "fiverr",
+    "fiverr com",
+    "useme",
+    "useme com",
+    "oferia",
+    "oferia pl",
+    "peopleperhour",
+    "peopleperhour com",
+    "guru com",
+}
 
 # Форматы работы (польский + английский)
 _NEGATED_REMOTE_RE = re.compile(
@@ -610,13 +638,33 @@ def deduplicate_vacancies(vacancies: list[Vacancy]) -> tuple[list[Vacancy], int]
     return deduped, duplicates_removed
 
 
+def get_freelance_domains(config: dict[str, Any] | None = None) -> list[str]:
+    """Возвращает список доменов бирж фриланса из config.json (или список по умолчанию)."""
+    if config:
+        raw = (config.get("sources") or {}).get("freelance_domains")
+        if isinstance(raw, list):
+            return [str(d).strip().lower() for d in raw if str(d).strip()]
+    return list(DEFAULT_FREELANCE_DOMAINS)
+
+
+def check_not_freelance(vacancy: Vacancy, config: dict[str, Any]) -> tuple[bool, str | None]:
+    """Отбрасывает биржи фриланса (и их поддомены) — заказы с бирж не являются вакансиями."""
+    domains = get_freelance_domains(config)
+    if domains and host_matches_excluded(vacancy.url, domains):
+        return False, "freelance_platform"
+    norm_comp = normalize_text(vacancy.company)
+    if norm_comp in _FREELANCE_COMPANY_NAMES:
+        return False, "freelance_platform"
+    return True, None
+
+
 def filter_vacancies(
     vacancies: list[Vacancy],
     seen: dict[str, str],
     config: dict[str, Any],
     today_utc: datetime | None = None,
 ) -> FilterResult:
-    """Запускает полную детерминированную фильтрацию: дубли -> память seen -> свежесть -> география -> роль."""
+    """Запускает полную детерминированную фильтрацию: дубли -> seen -> фриланс -> свежесть -> география -> роль."""
     result = FilterResult()
     deduped, dup_count = deduplicate_vacancies(vacancies)
     if dup_count:
@@ -625,6 +673,11 @@ def filter_vacancies(
     for vac in deduped:
         if vac.seen_hash in seen:
             result.reason_counts["already_seen"] += 1
+            continue
+
+        not_freelance_ok, freelance_reason = check_not_freelance(vac, config=config)
+        if not not_freelance_ok:
+            result.reason_counts[freelance_reason or "freelance_platform"] += 1
             continue
 
         fresh_ok, fresh_reason = check_freshness(vac, config=config, today_utc=today_utc)

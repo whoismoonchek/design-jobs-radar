@@ -43,11 +43,13 @@ def fetch_tavily_candidates(
     topic = str(tavily_cfg.get("topic") or "general").strip()
     country = str(tavily_cfg.get("country") or "poland").strip().lower()
     max_results = int(tavily_cfg.get("max_results") or 10)
-    exclude_domains = [
-        str(d).strip().lower()
-        for d in (tavily_cfg.get("exclude_domains") or [])
-        if str(d).strip()
-    ]
+    sources_cfg = config.get("sources") or {}
+    raw_exclude = list(tavily_cfg.get("exclude_domains") or []) + list(sources_cfg.get("freelance_domains") or [])
+    exclude_domains: list[str] = []
+    for d in raw_exclude:
+        clean_d = str(d).strip().lower()
+        if clean_d and clean_d not in exclude_domains:
+            exclude_domains.append(clean_d)
 
     all_queries = [
         str(q).strip()

@@ -245,6 +245,16 @@
     }
   },
   "sources": {
+    "freelance_domains": [
+      "freelancer.com",
+      "freelancer.pl",
+      "upwork.com",
+      "fiverr.com",
+      "useme.com",
+      "oferia.pl",
+      "peopleperhour.com",
+      "guru.com"
+    ],
     "job_board_domains": [
       "rocketjobs.pl",
       "justjoin.it",
