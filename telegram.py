@@ -25,6 +25,7 @@ DEFAULT_MAX_CARDS = 25
 DEFAULT_MAX_UNRATED_ITEMS = 30
 DEFAULT_MAX_UNKNOWN_DATE = 5
 DEFAULT_BETWEEN_MESSAGES_DELAY = 0.35
+UNKNOWN_DATE_CARD_HEADER = "📅 Дата неизвестна — проверь, свежая ли"
 
 _WORK_FORMAT_RU = {
     "office": "офис",
@@ -186,6 +187,7 @@ def _build_card_html(
     max_missing_chars: int = 200,
     max_title_chars: int = 200,
     max_company_chars: int = 160,
+    header_line: str | None = None,
 ) -> str:
     ev = vacancy.evaluation
     orig_title = _truncate_plain(vacancy.title, max_title_chars)
@@ -195,7 +197,10 @@ def _build_card_html(
     else:
         title_line = f"🎨 <b>{escape_html(orig_title)}</b>"
 
-    lines: list[str] = [title_line]
+    lines: list[str] = []
+    if header_line:
+        lines.append(f"<b>{escape_html(header_line)}</b>\n")
+    lines.append(title_line)
     if vacancy.try_note:
         lines.append("💡 <i>можно попробовать</i>")
     if vacancy.format_check_note:
@@ -260,7 +265,11 @@ def _build_card_html(
     return "\n".join(lines)
 
 
-def format_vacancy_card(vacancy: Vacancy, max_len: int = TELEGRAM_MAX_MESSAGE_LEN) -> str:
+def format_vacancy_card(
+    vacancy: Vacancy,
+    max_len: int = TELEGRAM_MAX_MESSAGE_LEN,
+    header_line: str | None = None,
+) -> str:
     """Форматирует карточку одной вакансии в безопасный HTML строго в пределах 4096 символов."""
     budgets = (
         (500, 220, 200, 200, 160),
@@ -277,6 +286,7 @@ def format_vacancy_card(vacancy: Vacancy, max_len: int = TELEGRAM_MAX_MESSAGE_LE
             max_missing_chars=miss_l,
             max_title_chars=title_l,
             max_company_chars=comp_l,
+            header_line=header_line,
         )
         if len(rendered) <= max_len:
             return rendered
@@ -286,7 +296,10 @@ def format_vacancy_card(vacancy: Vacancy, max_len: int = TELEGRAM_MAX_MESSAGE_LE
     safe_company = escape_html(_truncate_plain(format_company_display(vacancy), 60))
     ev = vacancy.evaluation
     score = ev.score if ev else 0
-    minimal_lines = [f"🎨 <b>{safe_title}</b>", f"🏢 {safe_company}"]
+    minimal_lines: list[str] = []
+    if header_line:
+        minimal_lines.append(f"<b>{escape_html(header_line)}</b>")
+    minimal_lines.extend([f"🎨 <b>{safe_title}</b>", f"🏢 {safe_company}"])
     if ev and ev.missing_for_candidate:
         miss_items = [_truncate_plain(m, 50) for m in ev.missing_for_candidate if clean_whitespace(m)]
         if miss_items:
@@ -371,7 +384,7 @@ def format_overflow_list_chunks(
         entries.append((_format_row(vac), vac))
 
     if unknown_overflow:
-        entries.append(("\n📅 <b>Дата неизвестна</b>", None))
+        entries.append((f"\n<b>{escape_html(UNKNOWN_DATE_CARD_HEADER)}</b>", None))
         for vac in unknown_overflow:
             entries.append((_format_row(vac), vac))
 
@@ -667,32 +680,27 @@ def deliver_vacancies(
             if on_sent:
                 on_sent([vac])
 
-        # 2. Отдельный блок «Дата неизвестна» (максимум 5 за запуск).
-        if plan.unknown_cards:
+        # 2. Блок «Дата неизвестна» (максимум 5 за запуск): без отдельного сообщения,
+        # первая карточка начинается со строки "📅 Дата неизвестна — проверь, свежая ли".
+        for idx, vac in enumerate(plan.unknown_cards):
             _pace()
+            card_html = format_vacancy_card(
+                vac,
+                header_line=UNKNOWN_DATE_CARD_HEADER if idx == 0 else None,
+            )
+            markup = build_open_button_markup(vac.url)
             send_telegram_message(
                 bot_token=bot_token,
                 chat_id=chat_id,
-                text="📅 <b>Дата неизвестна</b>",
+                text=card_html,
+                reply_markup=markup,
                 session=http,
                 sleep_fn=sleep_fn,
             )
-            for vac in plan.unknown_cards:
-                _pace()
-                card_html = format_vacancy_card(vac)
-                markup = build_open_button_markup(vac.url)
-                send_telegram_message(
-                    bot_token=bot_token,
-                    chat_id=chat_id,
-                    text=card_html,
-                    reply_markup=markup,
-                    session=http,
-                    sleep_fn=sleep_fn,
-                )
-                result.sent_cards += 1
-                result.sent_unknown_cards += 1
-                if on_sent:
-                    on_sent([vac])
+            result.sent_cards += 1
+            result.sent_unknown_cards += 1
+            if on_sent:
+                on_sent([vac])
 
         # 3. Компактный список всех остальных подходящих вакансий (> 25).
         overflow_chunks = format_overflow_list_chunks(
