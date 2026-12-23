@@ -16,7 +16,13 @@ from urllib.parse import urlparse
 from models import Vacancy, clean_whitespace
 from page_parser import has_closed_vacancy_text
 from sources import host_matches_excluded
-from storage import assign_vacancy_identity, normalize_text
+from storage import (
+    assign_vacancy_identity,
+    normalize_city,
+    normalize_company,
+    normalize_text,
+    normalize_title,
+)
 
 logger = logging.getLogger("design_jobs_radar")
 
@@ -583,6 +589,112 @@ def _vacancy_priority_tuple(vacancy: Vacancy) -> tuple[int, int, int, int]:
     )
 
 
+_POLISH_VOIVODESHIPS = {
+    "dolnoslaskie",
+    "mazowieckie",
+    "malopolskie",
+    "wielkopolskie",
+    "pomorskie",
+    "slaskie",
+    "lodzkie",
+    "zachodniopomorskie",
+    "kujawsko pomorskie",
+    "lubelskie",
+    "podkarpackie",
+    "podlaskie",
+    "warminsko mazurskie",
+    "opolskie",
+    "lubuskie",
+    "swietokrzyskie",
+}
+_BROAD_LOCATION_TOKENS = {
+    "",
+    "polska",
+    "poland",
+    "cala polska",
+    "pl",
+    "remote",
+    "fully remote",
+    "zdalnie",
+    "zdalna",
+    "praca zdalna",
+    "europe",
+    "eu",
+    "emea",
+    "worldwide",
+    "global",
+    "anywhere",
+}
+_COUNTRY_NAMES_NORM = {
+    "poland",
+    "polska",
+    "germany",
+    "austria",
+    "belgium",
+    "bulgaria",
+    "croatia",
+    "cyprus",
+    "czechia",
+    "czech republic",
+    "denmark",
+    "estonia",
+    "finland",
+    "france",
+    "greece",
+    "hungary",
+    "ireland",
+    "italy",
+    "latvia",
+    "lithuania",
+    "luxembourg",
+    "malta",
+    "netherlands",
+    "norway",
+    "portugal",
+    "romania",
+    "slovakia",
+    "slovenia",
+    "spain",
+    "sweden",
+    "switzerland",
+    "ukraine",
+    "united kingdom",
+    "uk",
+    "united states",
+    "usa",
+    "canada",
+    "australia",
+}
+
+
+def is_country_list_location(location: str | None) -> bool:
+    """Возвращает True, если в поле location указан список стран (а не один адрес 'Город, воеводство, Польша')."""
+    if not location:
+        return False
+    parts = [normalize_text(p) for p in re.split(r"[,;]", location) if normalize_text(p)]
+    if len(parts) < 2:
+        return False
+    country_hits = sum(1 for p in parts if p in _COUNTRY_NAMES_NORM)
+    if country_hits >= 2:
+        return True
+    if len(parts) >= 3:
+        # "Wrocław, dolnośląskie, Polska" — это один адрес с воеводством, не список стран.
+        if any(p in _POLISH_VOIVODESHIPS for p in parts):
+            return False
+        return True
+    return False
+
+
+def is_broad_or_remote_location(vacancy: Vacancy) -> bool:
+    """Возвращает True, если у вакансии удалённый формат, 'Polska'/'Poland' или список стран."""
+    if vacancy.work_format == "remote":
+        return True
+    norm_loc = normalize_text(vacancy.location)
+    if norm_loc in _BROAD_LOCATION_TOKENS:
+        return True
+    return is_country_list_location(vacancy.location)
+
+
 def _merge_missing_fields(winner: Vacancy, other: Vacancy) -> None:
     """Дополняет выбранную копию вакансии недостающими полями из дубля, не меняя URL победителя."""
     if not winner.salary and other.salary:
@@ -592,6 +704,9 @@ def _merge_missing_fields(winner: Vacancy, other: Vacancy) -> None:
     if winner.date_status == "unknown" and other.date_iso:
         winner.date_iso = other.date_iso
         winner.date_status = other.date_status
+    elif winner.date_status == "updated" and other.date_status == "published" and other.date_iso:
+        winner.date_iso = other.date_iso
+        winner.date_status = "published"
     if not winner.valid_through_iso and other.valid_through_iso:
         winner.valid_through_iso = other.valid_through_iso
     if winner.work_format == "unknown" and other.work_format != "unknown":
@@ -605,35 +720,69 @@ def _merge_missing_fields(winner: Vacancy, other: Vacancy) -> None:
         winner.description = other.description
 
 
+def _merge_cluster(cluster: list[Vacancy]) -> tuple[Vacancy, int]:
+    """Объединяет группу дублей: оставляет сайт компании, переносит зарплату/договор/дату."""
+    any_closed = any(v.is_closed or v.page_status == "closed" for v in cluster)
+    cluster_sorted = sorted(cluster, key=_vacancy_priority_tuple, reverse=True)
+    winner = cluster_sorted[0]
+    for other in cluster_sorted[1:]:
+        _merge_missing_fields(winner, other)
+    if any_closed:
+        winner.is_closed = True
+        winner.page_status = "closed"
+    return winner, len(cluster) - 1
+
+
 def deduplicate_vacancies(vacancies: list[Vacancy]) -> tuple[list[Vacancy], int]:
-    """Удаляет дубли по нормализованным компания+должность+город, оставляя ссылку на сайт компании."""
-    groups: dict[str, list[Vacancy]] = {}
-    order: list[str] = []
+    """Удаляет дубли по компания+должность+город; при удалёнке, 'Polska'/'Poland' или списке стран
+    склеивает одинаковые компания+должность независимо от города, оставляя ссылку на сайт компании.
+    """
+    by_company_title: dict[tuple[str, str], list[Vacancy]] = {}
+    pair_order: list[tuple[str, str]] = []
 
     for vac in vacancies:
         vac.work_format = detect_work_format(vac)
         assign_vacancy_identity(vac)
-        key = vac.seen_hash
-        if key not in groups:
-            groups[key] = []
-            order.append(key)
-        groups[key].append(vac)
+        pair = (
+            normalize_company(vac.company, url=vac.url),
+            normalize_title(vac.title),
+        )
+        if pair not in by_company_title:
+            by_company_title[pair] = []
+            pair_order.append(pair)
+        by_company_title[pair].append(vac)
 
     deduped: list[Vacancy] = []
     duplicates_removed = 0
 
-    for key in order:
-        cluster = groups[key]
-        any_closed = any(v.is_closed or v.page_status == "closed" for v in cluster)
-        cluster_sorted = sorted(cluster, key=_vacancy_priority_tuple, reverse=True)
-        winner = cluster_sorted[0]
-        for other in cluster_sorted[1:]:
-            _merge_missing_fields(winner, other)
-            duplicates_removed += 1
-        if any_closed:
-            winner.is_closed = True
-            winner.page_status = "closed"
-        deduped.append(winner)
+    for pair in pair_order:
+        items = by_company_title[pair]
+        if len(items) == 1:
+            deduped.append(items[0])
+            continue
+
+        # Если хотя бы у одной вакансии в паре (компания, должность) место удалённое, Polska/Poland или список стран —
+        # склеиваем всю группу в одну вакансию (даже если у другой указан конкретный город, например Wrocław).
+        if any(is_broad_or_remote_location(v) for v in items):
+            winner, removed = _merge_cluster(items)
+            deduped.append(winner)
+            duplicates_removed += removed
+            continue
+
+        # Иначе (все офлайн/гибрид в конкретных городах) группируем строго по нормализованному городу.
+        city_groups: dict[str, list[Vacancy]] = {}
+        city_order: list[str] = []
+        for vac in items:
+            city_key = normalize_city(vac.location, work_format=vac.work_format)
+            if city_key not in city_groups:
+                city_groups[city_key] = []
+                city_order.append(city_key)
+            city_groups[city_key].append(vac)
+
+        for city_key in city_order:
+            winner, removed = _merge_cluster(city_groups[city_key])
+            deduped.append(winner)
+            duplicates_removed += removed
 
     return deduped, duplicates_removed
 
