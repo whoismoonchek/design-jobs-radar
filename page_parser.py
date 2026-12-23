@@ -45,6 +45,8 @@ DEFAULT_MAX_PAGES_PER_DOMAIN_WAVE1 = 3
 DEFAULT_MAX_JOB_BOARD_PAGES_WAVE1 = 20
 DEFAULT_CONCURRENCY = 5
 DEFAULT_TIMEOUT_SECONDS = 15
+DEFAULT_PRESEND_TIMEOUT_SECONDS = 10
+DEFAULT_MAX_PRESEND_CHECKS = 50
 DEFAULT_SAME_DOMAIN_DELAY = 0.5
 DEFAULT_MAX_LINKS_PER_LISTING = 10
 
@@ -82,14 +84,19 @@ CLOSED_VACANCY_PHRASES = (
     "ogloszenie nieaktualne",
     "ogłoszenie wygasło",
     "ogloszenie wygaslo",
+    "nie jest już dostępna",
+    "nie jest juz dostepna",
     "ta oferta jest już nieaktualna",
     "ta oferta pracy jest już nieaktualna",
     "ta oferta pracy wygasła",
     "nabór zakończony",
     "nabor zakonczony",
     "stanowisko zostało obsadzone",
+    "no longer available",
     "job is no longer available",
+    "job has expired",
     "this job has expired",
+    "this job is closed",
     "position has been filled",
     "recruitment is closed",
     "applications are closed",
@@ -985,6 +992,51 @@ class DomainPoliteFetcher:
             job_board_domains=domains,
         )
 
+    def check_url_live(self, url: str) -> str:
+        """Проверяет актуальность ссылки перед отправкой в Telegram: 'alive' | 'closed' | 'blocked_or_timeout' | 'robots_disallowed' | 'budget_exhausted'."""
+        parsed = urlparse(url)
+        domain = (parsed.netloc or "").lower()
+        if not domain:
+            return "blocked_or_timeout"
+
+        if not self._reserve_page_slot():
+            return "budget_exhausted"
+
+        domain_lock = self._get_domain_lock(domain)
+        with domain_lock:
+            if not self._is_allowed_by_robots(url):
+                return "robots_disallowed"
+
+            self._wait_for_domain_politeness(domain)
+            try:
+                resp = self._session.get(
+                    url,
+                    headers=REQUEST_HEADERS,
+                    timeout=self.timeout_seconds,
+                    allow_redirects=True,
+                )
+            except requests.RequestException:
+                return "blocked_or_timeout"
+            finally:
+                self._domain_last_ts[domain] = time.monotonic()
+
+        status = resp.status_code
+        if status in (404, 410):
+            return "closed"
+        if status == 403 or status >= 400:
+            # Код 403 и временные ошибки не считаются закрытием вакансии.
+            return "blocked_or_timeout"
+
+        content_type = (resp.headers.get("Content-Type") or "").lower()
+        if content_type and "html" not in content_type and "xml" not in content_type and "text" not in content_type:
+            return "alive"
+
+        html_text = decode_response_html(resp)
+        visible_text = strip_html(html_text)[:6000]
+        if has_closed_vacancy_text(visible_text):
+            return "closed"
+        return "alive"
+
 
 def _snippet_fallback_vacancy(
     candidate: SourceCandidate,
@@ -1299,3 +1351,78 @@ def crawl_company_pages(
         stats.non_vacancy_pages,
     )
     return vacancies, stats
+
+
+def verify_vacancies_before_send(
+    vacancies: list[Vacancy],
+    config: dict[str, Any],
+    fetcher: DomainPoliteFetcher | None = None,
+) -> tuple[list[Vacancy], set[str]]:
+    """Перед отправкой в Telegram повторно проверяет ссылки (таймаут 10 с, robots.txt, <=50 проверок, очередь на домен).
+    404/410 и фразы закрытия удаляют вакансию (её хеш возвращается для seen.json); 403/таймаут/robots — пропускают.
+    """
+    if not vacancies:
+        return [], set()
+
+    limits = config.get("limits") or {}
+    max_checks = max(1, int(limits.get("max_presend_checks") or DEFAULT_MAX_PRESEND_CHECKS))
+    timeout_seconds = max(1, int(limits.get("presend_timeout_seconds") or DEFAULT_PRESEND_TIMEOUT_SECONDS))
+    concurrency = max(1, int(limits.get("page_concurrency") or DEFAULT_CONCURRENCY))
+    same_domain_delay = float(limits.get("same_domain_delay_seconds", DEFAULT_SAME_DOMAIN_DELAY))
+
+    worker_fetcher = fetcher or DomainPoliteFetcher(
+        max_pages=max_checks,
+        timeout_seconds=timeout_seconds,
+        same_domain_delay=same_domain_delay,
+    )
+
+    to_check = vacancies[:max_checks]
+    unchecked_tail = vacancies[max_checks:]
+
+    statuses: dict[int, str] = {}
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        future_map = {
+            pool.submit(worker_fetcher.check_url_live, vac.url): idx
+            for idx, vac in enumerate(to_check)
+        }
+        for future in as_completed(future_map):
+            idx = future_map[future]
+            try:
+                statuses[idx] = future.result()
+            except Exception:
+                statuses[idx] = "blocked_or_timeout"
+
+    alive: list[Vacancy] = []
+    closed_hashes: set[str] = set()
+    closed_count = 0
+    blocked_or_timeout_count = 0
+    robots_count = 0
+
+    for idx, vac in enumerate(to_check):
+        st = statuses.get(idx, "blocked_or_timeout")
+        if st == "closed":
+            closed_count += 1
+            vac.is_closed = True
+            vac.page_status = "closed"
+            if vac.seen_hash:
+                closed_hashes.add(vac.seen_hash)
+        else:
+            if st == "blocked_or_timeout":
+                blocked_or_timeout_count += 1
+            elif st == "robots_disallowed":
+                robots_count += 1
+            alive.append(vac)
+
+    alive.extend(unchecked_tail)
+
+    logger.info(
+        "Pre-send link check finished: checked=%d, kept=%d, closed_removed=%d, "
+        "blocked_or_timeout=%d, robots_disallowed=%d, skipped_over_cap=%d.",
+        worker_fetcher.pages_fetched,
+        len(alive),
+        closed_count,
+        blocked_or_timeout_count,
+        robots_count,
+        len(unchecked_tail),
+    )
+    return alive, closed_hashes

@@ -11,6 +11,8 @@
     "max_job_board_pages_wave1": 20,
     "page_concurrency": 5,
     "page_timeout_seconds": 15,
+    "presend_timeout_seconds": 10,
+    "max_presend_checks": 50,
     "same_domain_delay_seconds": 0.5,
     "max_links_per_listing_page": 10,
     "gemini_batch_size": 10,

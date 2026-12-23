@@ -18,7 +18,7 @@ from dotenv import load_dotenv
 from ai import DEFAULT_GEMINI_MODEL, evaluate_vacancies
 from filters import filter_vacancies
 from models import Vacancy
-from page_parser import crawl_company_pages
+from page_parser import crawl_company_pages, verify_vacancies_before_send
 from sources.adzuna import fetch_adzuna_vacancies
 from sources.jooble import fetch_jooble_vacancies
 from sources.tavily import fetch_tavily_candidates
@@ -219,14 +219,30 @@ def run_pipeline(
             logger.error(
                 "All Gemini models unavailable; sending unrated list (up to 30) without writing seen.json or last_run.txt."
             )
+            max_unrated = max(1, int(limits.get("max_unrated_list_items") or 30))
+            live_unrated, closed_unrated_hashes = verify_vacancies_before_send(
+                vacancies=prioritized[:max_unrated],
+                config=config,
+            )
+            if closed_unrated_hashes and mark_seen(seen, closed_unrated_hashes, first_seen_date=today_iso):
+                save_seen(seen, seen_path)
             deliver_unrated_vacancies(
-                vacancies=prioritized,
+                vacancies=live_unrated + prioritized[max_unrated:],
                 bot_token=telegram_bot_token,
                 chat_id=telegram_chat_id,
                 config=config,
                 failed_sources=failed_sources,
             )
             return 1
+
+    # 5.5 Повторная проверка ссылок перед отправкой в Telegram (404/410 и фразы закрытия убираются и пишутся в seen)
+    if suitable_vacancies:
+        suitable_vacancies, closed_before_send = verify_vacancies_before_send(
+            vacancies=suitable_vacancies,
+            config=config,
+        )
+        if closed_before_send and mark_seen(seen, closed_before_send, first_seen_date=today_iso):
+            save_seen(seen, seen_path)
 
     # 6. Отправка в Telegram с записью в seen строго после успешной отправки каждой карточки/группы
     def _on_vacancies_sent(sent_batch: list[Vacancy]) -> None:
