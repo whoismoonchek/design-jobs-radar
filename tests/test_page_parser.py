@@ -621,6 +621,54 @@ class TestPageParser(unittest.TestCase):
         self.assertFalse(res_board.vacancy.is_company_site)
         self.assertEqual(res_board.vacancy.company, "")
 
+    def test_singular_oferta_pracy_is_vacancy_while_plural_oferty_ofert_is_roundup(self) -> None:
+        vacancy_titles = (
+            "Oferta pracy Grafik komputerowy, Firma, Wrocław",
+            "Oferta pracy: Junior Grafik",
+        )
+        for title in vacancy_titles:
+            company_html = f"""
+            <html><head><title>{title}</title></head>
+            <body>
+              <h1>{title}</h1>
+              <p>Poszukujemy grafika komputerowego do naszego zespołu we Wrocławiu. Wymagania: Photoshop, Figma,
+              tworzenie banerów i grafik social media. Oferujemy umowę o pracę oraz wsparcie zespołu. Aplikuj i wyślij CV!</p>
+            </body></html>
+            """
+            res = parse_html_page("https://firma-test.pl/kariera/grafik", company_html)
+            self.assertEqual(res.classification, "vacancy", msg=f"Expected vacancy for '{title}'")
+            self.assertEqual(res.page_status, "ok")
+            self.assertIsNotNone(res.vacancy)
+
+            # Также проверяем страницу на сайте вакансий с JSON-LD JobPosting и тем же заголовком
+            board_html = f"""
+            <html><head><title>{title}</title>
+            <script type="application/ld+json">
+            {{"@type": "JobPosting", "title": "Grafik komputerowy", "datePosted": "2026-12-20",
+              "hiringOrganization": {{"name": "Firma"}}, "description": "Photoshop, Figma, banery."}}
+            </script></head><body><h1>{title}</h1></body></html>
+            """
+            res_board = parse_html_page("https://praca.pl/oferta/grafik-123", board_html)
+            self.assertEqual(res_board.classification, "vacancy", msg=f"Expected vacancy on board for '{title}'")
+            self.assertIsNotNone(res_board.vacancy)
+
+        roundup_titles = (
+            "Kariera – oferty pracy",
+            "12 ofert pracy",
+            "12 ofert",
+        )
+        for heading in roundup_titles:
+            roundup_html = f"""
+            <html><head><title>{heading}</title></head>
+            <body>
+              <h1>{heading}</h1>
+              <p>Poszukujemy grafika komputerowego. Wymagania: Photoshop, Figma. Oferujemy umowę o pracę. Aplikuj i wyślij CV!</p>
+            </body></html>
+            """
+            res_roundup = parse_html_page("https://firma-test.pl/praca/wszystkie", roundup_html)
+            self.assertEqual(res_roundup.classification, "listing", msg=f"Expected listing for '{heading}'")
+            self.assertIsNone(res_roundup.vacancy)
+
 
 if __name__ == "__main__":
     unittest.main()

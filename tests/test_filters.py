@@ -617,6 +617,7 @@ class TestFilters(unittest.TestCase):
         winner = deduped[0]
         self.assertEqual(winner.url, "https://bluebinary.com/careers/graphic-designer")
         self.assertTrue(winner.is_company_site)
+        self.assertEqual(winner.location, "Wrocław · удалённо")
         self.assertEqual(winner.salary, "6000 - 7500 PLN")
         self.assertEqual(winner.contract_type, "B2B")
         self.assertEqual(winner.date_iso, "2026-12-20")
@@ -644,6 +645,112 @@ class TestFilters(unittest.TestCase):
         deduped_cities, removed_cities = deduplicate_vacancies([v_wro, v_krk])
         self.assertEqual(removed_cities, 0)
         self.assertEqual(len(deduped_cities), 2)
+
+    def test_bluebinary_jooble_wroclaw_and_company_40_countries_without_remote_merge_after_geography(self) -> None:
+        forty_countries = ", ".join(
+            [
+                "Albania", "Algeria", "Andorra", "Argentina", "Armenia", "Australia", "Austria",
+                "Azerbaijan", "Belgium", "Bosnia", "Brazil", "Bulgaria", "Canada", "Chile",
+                "Colombia", "Croatia", "Cyprus", "Czech Republic", "Denmark", "Egypt", "Estonia",
+                "Finland", "France", "Georgia", "Germany", "Greece", "Hungary", "Iceland",
+                "India", "Ireland", "Israel", "Italy", "Japan", "Latvia", "Lithuania",
+                "Luxembourg", "Malta", "Netherlands", "Norway", "Poland",
+            ]
+        )
+
+        def _make_pair() -> tuple[Vacancy, Vacancy]:
+            v_jooble = Vacancy(
+                title="Graphic Designer",
+                company="BLUEBINARY",
+                location="Wrocław",
+                url="https://pl.jooble.org/desc/98765",
+                source="jooble",
+                is_company_site=False,
+                date_iso="2026-12-20",
+                date_status="updated",
+                salary="6000 - 7500 PLN",
+                contract_type="B2B",
+                description="Graphic Designer needed. Requirements: Photoshop, Figma.",
+            )
+            v_company = Vacancy(
+                title="Graphic Designer",
+                company="BLUEBINARY",
+                location=forty_countries,
+                url="https://bluebinary.com/careers/graphic-designer",
+                source="tavily",
+                is_company_site=True,
+                date_iso=None,
+                date_status="unknown",
+                salary=None,
+                contract_type=None,
+                description="Graphic Designer role. Requirements: Photoshop, Figma, banners, social media.",
+            )
+            return v_jooble, v_company
+
+        # Порядок [Jooble, сайт компании] и обратный [сайт компании, Jooble] дают одинаковый итог
+        for reverse_order in (False, True):
+            v_j, v_c = _make_pair()
+            pair = [v_c, v_j] if reverse_order else [v_j, v_c]
+            res = filter_vacancies(pair, seen={}, config=self.config, today_utc=self.today)
+            self.assertEqual(len(res.kept), 1)
+            merged = res.kept[0]
+            self.assertEqual(merged.url, "https://bluebinary.com/careers/graphic-designer")
+            self.assertTrue(merged.is_company_site)
+            self.assertEqual(merged.location, "Wrocław")
+            self.assertFalse(merged.format_check_note)
+            self.assertEqual(merged.salary, "6000 - 7500 PLN")
+            self.assertEqual(merged.contract_type, "B2B")
+            self.assertEqual(merged.date_iso, "2026-12-20")
+            self.assertEqual(res.reason_counts["duplicate"], 1)
+
+        # Повторный запуск с сохранённым seen_hash пропускает обе копии как already_seen
+        v_j2, v_c2 = _make_pair()
+        res_seen = filter_vacancies(
+            [v_j2, v_c2],
+            seen={merged.seen_hash: "2026-12-22"},
+            config=self.config,
+            today_utc=self.today,
+        )
+        self.assertEqual(len(res_seen.kept), 0)
+        self.assertEqual(res_seen.reason_counts["already_seen"], 1)
+
+        # Если копия с сайта компании подтверждённо удалённая, а копия с Jooble — Вроцлав -> "Wrocław · удалённо"
+        v_j3, v_c3 = _make_pair()
+        v_c3.description = "Fully remote Graphic Designer. Requirements: Photoshop, Figma."
+        res_both = filter_vacancies([v_j3, v_c3], seen={}, config=self.config, today_utc=self.today)
+        self.assertEqual(len(res_both.kept), 1)
+        self.assertEqual(res_both.kept[0].url, "https://bluebinary.com/careers/graphic-designer")
+        self.assertEqual(res_both.kept[0].location, "Wrocław · удалённо")
+        self.assertEqual(res_both.kept[0].work_format, "remote")
+
+        # Копия, не прошедшая фильтр по месту (офис в Кракове), отбрасывается ДО склейки и не портит удалённую копию
+        v_krk_office = Vacancy(
+            title="Graphic Designer",
+            company="OtherCo",
+            location="Kraków",
+            url="https://otherco.pl/kariera/grafik",
+            source="tavily",
+            is_company_site=True,
+            date_iso="2026-12-20",
+            date_status="published",
+            description="Praca stacjonarna w biurze w Krakowie. Photoshop, Figma.",
+        )
+        v_pl_remote = Vacancy(
+            title="Graphic Designer",
+            company="OtherCo",
+            location="Polska",
+            url="https://pl.jooble.org/desc/55555",
+            source="jooble",
+            is_company_site=False,
+            date_iso="2026-12-20",
+            date_status="updated",
+            description="Praca 100% zdalna z całej Polski. Photoshop, Figma.",
+        )
+        res_geo = filter_vacancies([v_krk_office, v_pl_remote], seen={}, config=self.config, today_utc=self.today)
+        self.assertEqual(len(res_geo.kept), 1)
+        self.assertEqual(res_geo.kept[0].url, "https://pl.jooble.org/desc/55555")
+        self.assertEqual(res_geo.kept[0].location, "Polska")
+        self.assertEqual(res_geo.reason_counts["location_not_wroclaw_or_remote"], 1)
 
 
 if __name__ == "__main__":

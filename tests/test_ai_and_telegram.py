@@ -1099,6 +1099,16 @@ class TestAIAndTelegram(unittest.TestCase):
             self.assertIn(v_closed.seen_hash, saved_seen)
             self.assertIn(v_403.seen_hash, saved_seen)
 
+    def test_merged_wroclaw_remote_location_does_not_duplicate_remote_label(self) -> None:
+        vac = _make_evaluated_vacancy(99, score=8)
+        vac.location = "Wrocław · удалённо"
+        vac.work_format = "remote"
+        assert vac.evaluation is not None
+        vac.evaluation.work_format = "удалённо"
+        card = format_vacancy_card(vac)
+        self.assertIn("Wrocław · удалённо", card)
+        self.assertNotIn("Wrocław · удалённо · удалённо", card)
+
 
 if __name__ == "__main__":
     unittest.main()
