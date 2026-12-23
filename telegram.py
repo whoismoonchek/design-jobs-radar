@@ -151,16 +151,17 @@ def format_short_location(location: str | None) -> str:
 def _format_location_and_format(vacancy: Vacancy) -> str:
     ev = vacancy.evaluation
     city = format_short_location(vacancy.location)
+    city_has_remote = city.startswith("Удалённо:") or "удалённо" in city.lower() or "удаленно" in city.lower()
     if ev and ev.work_format:
         fmt = clean_whitespace(ev.work_format)
-        if city.startswith("Удалённо:") and fmt.lower() in ("удалённо", "удаленно", "remote"):
+        if city_has_remote and fmt.lower() in ("удалённо", "удаленно", "remote"):
             return f"{city} (формат уточнить)" if vacancy.format_check_note else city
         if vacancy.format_check_note:
             return f"{city} · {fmt} (формат уточнить)"
         return f"{city} · {fmt}"
     if vacancy.format_check_note:
         return f"{city} · формат уточнить"
-    if city.startswith("Удалённо:") and vacancy.work_format == "remote":
+    if city_has_remote and vacancy.work_format == "remote":
         return city
     fmt = _WORK_FORMAT_RU.get(vacancy.work_format, "формат не указан")
     return f"{city} · {fmt}"

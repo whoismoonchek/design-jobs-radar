@@ -459,7 +459,9 @@ def _is_generic_poland_or_empty_location(location: str | None) -> bool:
 
 
 def check_geography(vacancy: Vacancy, config: dict[str, Any]) -> tuple[bool, str | None]:
-    """Вроцлав + 26 км: любой формат; остальная Польша: удалённо; 'Polska'/пусто с неизвестным форматом -> 'формат уточнить'."""
+    """Вроцлав + 26 км: любой формат; остальная Польша: удалённо; 'Polska'/пусто/список стран с Польшей
+    при неизвестном формате -> 'формат уточнить'.
+    """
     vacancy.work_format = detect_work_format(vacancy)
     vacancy.format_check_note = False
 
@@ -471,8 +473,12 @@ def check_geography(vacancy: Vacancy, config: dict[str, Any]) -> tuple[bool, str
             return False, "outside_poland"
         return True, None
 
-    # Если место "Polska" или пустое, а формат неизвестен — пропускаем в Gemini с пометкой "формат уточнить".
-    if vacancy.work_format == "unknown" and _is_generic_poland_or_empty_location(vacancy.location):
+    # Если место "Polska", пустое или список стран с Польшей, а формат неизвестен —
+    # пропускаем в Gemini с пометкой "формат уточнить".
+    if vacancy.work_format == "unknown" and (
+        _is_generic_poland_or_empty_location(vacancy.location)
+        or _is_country_list_with_poland(vacancy.location)
+    ):
         if not _is_poland_relevant(vacancy, config):
             return False, "outside_poland"
         vacancy.format_check_note = True
@@ -626,45 +632,121 @@ _BROAD_LOCATION_TOKENS = {
     "anywhere",
 }
 _COUNTRY_NAMES_NORM = {
-    "poland",
-    "polska",
-    "germany",
+    "albania",
+    "algeria",
+    "andorra",
+    "argentina",
+    "armenia",
+    "australia",
     "austria",
+    "azerbaijan",
+    "belgia",
     "belgium",
+    "bosnia",
+    "bosnia and herzegovina",
+    "brazil",
+    "brazylia",
     "bulgaria",
+    "canada",
+    "chile",
+    "chorwacja",
+    "colombia",
     "croatia",
+    "cypr",
     "cyprus",
-    "czechia",
     "czech republic",
+    "czechia",
+    "czechy",
+    "dania",
     "denmark",
+    "egypt",
     "estonia",
     "finland",
+    "finlandia",
     "france",
+    "francja",
+    "georgia",
+    "germany",
+    "grecja",
     "greece",
+    "hiszpania",
+    "holandia",
     "hungary",
+    "iceland",
+    "india",
     "ireland",
+    "irlandia",
+    "islandia",
+    "israel",
     "italy",
+    "japan",
+    "kanada",
     "latvia",
     "lithuania",
+    "litwa",
+    "lotwa",
+    "luksemburg",
     "luxembourg",
     "malta",
+    "mexico",
+    "moldova",
+    "montenegro",
+    "morocco",
     "netherlands",
+    "new zealand",
+    "niemcy",
+    "north macedonia",
     "norway",
+    "norwegia",
+    "peru",
+    "philippines",
+    "poland",
+    "polska",
     "portugal",
+    "portugalia",
     "romania",
+    "rumunia",
+    "serbia",
+    "singapore",
     "slovakia",
     "slovenia",
+    "slowacja",
+    "slowenia",
+    "south africa",
+    "south korea",
     "spain",
     "sweden",
     "switzerland",
-    "ukraine",
-    "united kingdom",
+    "szwajcaria",
+    "szwecja",
+    "turkey",
+    "turcja",
     "uk",
+    "ukraine",
+    "ukraina",
+    "united arab emirates",
+    "united kingdom",
     "united states",
+    "uruguay",
     "usa",
-    "canada",
-    "australia",
+    "vietnam",
+    "wegry",
+    "wielka brytania",
+    "wlochy",
 }
+
+
+def _is_country_list_with_poland(location: str | None) -> bool:
+    """Возвращает True, если в location перечислено несколько стран и среди них есть Польша."""
+    if not location:
+        return False
+    parts = [normalize_text(p) for p in re.split(r"[,;]", location) if normalize_text(p)]
+    if len(parts) < 2:
+        return False
+    if not any(p in ("poland", "polska") for p in parts):
+        return False
+    country_hits = sum(1 for p in parts if p in _COUNTRY_NAMES_NORM)
+    return country_hits >= 2
 
 
 def is_country_list_location(location: str | None) -> bool:
@@ -695,6 +777,38 @@ def is_broad_or_remote_location(vacancy: Vacancy) -> bool:
     return is_country_list_location(vacancy.location)
 
 
+def _is_wroclaw_copy(vacancy: Vacancy, config: dict[str, Any] | None = None) -> bool:
+    """Проверяет, относится ли копия вакансии ко Вроцлаву (+26 км при наличии config)."""
+    if config is not None:
+        return is_in_wroclaw_area(vacancy, config)
+    loc_norm = normalize_text(f"{vacancy.location} {vacancy.title}")
+    if re.search(r"\b(wroclaw|breslau)\b", loc_norm):
+        return True
+    if vacancy.latitude is not None and vacancy.longitude is not None:
+        return haversine_km(vacancy.latitude, vacancy.longitude, 51.1079, 17.0385) <= 26.0
+    return False
+
+
+def _pick_preferred_wroclaw_location(
+    winner: Vacancy,
+    winner_was_wroclaw: bool,
+    winner_orig_location: str,
+    wroclaw_copies: list[Vacancy],
+) -> str:
+    """Выбирает лучшее отображаемое место среди копий из Вроцлава (+26 км)."""
+    if winner_was_wroclaw and winner_orig_location:
+        return winner_orig_location
+    for vac in wroclaw_copies:
+        loc = clean_whitespace(vac.location)
+        if loc and normalize_text(loc) == "wroclaw":
+            return loc
+    for vac in wroclaw_copies:
+        loc = clean_whitespace(vac.location)
+        if loc:
+            return loc
+    return "Wrocław"
+
+
 def _merge_missing_fields(winner: Vacancy, other: Vacancy) -> None:
     """Дополняет выбранную копию вакансии недостающими полями из дубля, не меняя URL победителя."""
     if not winner.salary and other.salary:
@@ -720,23 +834,84 @@ def _merge_missing_fields(winner: Vacancy, other: Vacancy) -> None:
         winner.description = other.description
 
 
-def _merge_cluster(cluster: list[Vacancy]) -> tuple[Vacancy, int]:
-    """Объединяет группу дублей: оставляет сайт компании, переносит зарплату/договор/дату."""
+def _merge_cluster(
+    cluster: list[Vacancy],
+    config: dict[str, Any] | None = None,
+) -> tuple[Vacancy, int, set[str]]:
+    """Объединяет группу дублей: оставляет сайт компании, переносит зарплату/договор/дату
+    и выбирает место, по которому вакансия прошла (предпочитая Вроцлав; при Вроцлав + удалённо -> 'Wrocław · удалённо').
+    """
     any_closed = any(v.is_closed or v.page_status == "closed" for v in cluster)
+    source_hashes = {v.seen_hash for v in cluster if v.seen_hash}
+
+    # Фиксируем исходную классификацию локаций и форматов до слияния полей.
+    wroclaw_copies = [v for v in cluster if _is_wroclaw_copy(v, config)]
+    remote_copies = [v for v in cluster if v.work_format == "remote"]
+    non_wroclaw_remote_copies = [v for v in remote_copies if v not in wroclaw_copies]
+    non_remote_wroclaw_copies = [v for v in wroclaw_copies if v.work_format != "remote"]
+    orig_formats = {id(v): v.work_format for v in cluster}
+    orig_locations = {id(v): clean_whitespace(v.location) for v in cluster}
+
     cluster_sorted = sorted(cluster, key=_vacancy_priority_tuple, reverse=True)
     winner = cluster_sorted[0]
+    winner_was_wroclaw = winner in wroclaw_copies
+    winner_orig_location = orig_locations[id(winner)]
+
     for other in cluster_sorted[1:]:
         _merge_missing_fields(winner, other)
+
+    # Выбор итогового места с приоритетом Вроцлава:
+    # - Вроцлав + подтверждённая удалёнка -> "Wrocław · удалённо"
+    # - Вроцлав (без подтверждённой удалёнки) -> Вроцлав (сбрасываем "формат уточнить")
+    # - Только подтверждённая удалёнка -> сохраняем remote и непустое место
+    if wroclaw_copies and non_wroclaw_remote_copies:
+        winner.location = "Wrocław · удалённо"
+        winner.work_format = "remote"
+        winner.format_check_note = False
+    elif wroclaw_copies:
+        if remote_copies and non_remote_wroclaw_copies:
+            winner.location = "Wrocław · удалённо"
+            winner.work_format = "remote"
+        else:
+            winner.location = _pick_preferred_wroclaw_location(
+                winner=winner,
+                winner_was_wroclaw=winner_was_wroclaw,
+                winner_orig_location=winner_orig_location,
+                wroclaw_copies=wroclaw_copies,
+            )
+            if orig_formats[id(winner)] == "unknown":
+                for v in wroclaw_copies:
+                    if orig_formats[id(v)] != "unknown":
+                        winner.work_format = orig_formats[id(v)]
+                        break
+        winner.format_check_note = False
+    elif remote_copies:
+        winner.work_format = "remote"
+        winner.format_check_note = False
+        if not clean_whitespace(winner.location):
+            for v in remote_copies:
+                if orig_locations[id(v)]:
+                    winner.location = orig_locations[id(v)]
+                    break
+    else:
+        winner.format_check_note = all(v.format_check_note for v in cluster)
+
     if any_closed:
         winner.is_closed = True
         winner.page_status = "closed"
-    return winner, len(cluster) - 1
+
+    assign_vacancy_identity(winner)
+    if winner.seen_hash:
+        source_hashes.add(winner.seen_hash)
+
+    return winner, len(cluster) - 1, source_hashes
 
 
-def deduplicate_vacancies(vacancies: list[Vacancy]) -> tuple[list[Vacancy], int]:
-    """Удаляет дубли по компания+должность+город; при удалёнке, 'Polska'/'Poland' или списке стран
-    склеивает одинаковые компания+должность независимо от города, оставляя ссылку на сайт компании.
-    """
+def _deduplicate_with_source_hashes(
+    vacancies: list[Vacancy],
+    config: dict[str, Any] | None = None,
+) -> tuple[list[Vacancy], int, dict[int, set[str]]]:
+    """Внутренняя дедупликация с сохранением исходных хешей всех склеенных копий."""
     by_company_title: dict[tuple[str, str], list[Vacancy]] = {}
     pair_order: list[tuple[str, str]] = []
 
@@ -754,19 +929,23 @@ def deduplicate_vacancies(vacancies: list[Vacancy]) -> tuple[list[Vacancy], int]
 
     deduped: list[Vacancy] = []
     duplicates_removed = 0
+    source_hashes_by_id: dict[int, set[str]] = {}
 
     for pair in pair_order:
         items = by_company_title[pair]
         if len(items) == 1:
-            deduped.append(items[0])
+            vac = items[0]
+            deduped.append(vac)
+            source_hashes_by_id[id(vac)] = {vac.seen_hash} if vac.seen_hash else set()
             continue
 
         # Если хотя бы у одной вакансии в паре (компания, должность) место удалённое, Polska/Poland или список стран —
         # склеиваем всю группу в одну вакансию (даже если у другой указан конкретный город, например Wrocław).
         if any(is_broad_or_remote_location(v) for v in items):
-            winner, removed = _merge_cluster(items)
+            winner, removed, hashes = _merge_cluster(items, config=config)
             deduped.append(winner)
             duplicates_removed += removed
+            source_hashes_by_id[id(winner)] = hashes
             continue
 
         # Иначе (все офлайн/гибрид в конкретных городах) группируем строго по нормализованному городу.
@@ -780,10 +959,23 @@ def deduplicate_vacancies(vacancies: list[Vacancy]) -> tuple[list[Vacancy], int]
             city_groups[city_key].append(vac)
 
         for city_key in city_order:
-            winner, removed = _merge_cluster(city_groups[city_key])
+            winner, removed, hashes = _merge_cluster(city_groups[city_key], config=config)
             deduped.append(winner)
             duplicates_removed += removed
+            source_hashes_by_id[id(winner)] = hashes
 
+    return deduped, duplicates_removed, source_hashes_by_id
+
+
+def deduplicate_vacancies(
+    vacancies: list[Vacancy],
+    config: dict[str, Any] | None = None,
+) -> tuple[list[Vacancy], int]:
+    """Удаляет дубли по компания+должность+город; при удалёнке, 'Polska'/'Poland' или списке стран
+    склеивает одинаковые компания+должность независимо от города, оставляя ссылку на сайт компании
+    и выбирая место, по которому вакансия прошла (предпочитая Вроцлав).
+    """
+    deduped, duplicates_removed, _ = _deduplicate_with_source_hashes(vacancies, config=config)
     return deduped, duplicates_removed
 
 
@@ -813,16 +1005,15 @@ def filter_vacancies(
     config: dict[str, Any],
     today_utc: datetime | None = None,
 ) -> FilterResult:
-    """Запускает полную детерминированную фильтрацию: дубли -> seen -> фриланс -> свежесть -> география -> роль."""
+    """Запускает полную детерминированную фильтрацию:
+    фриланс -> свежесть -> география (по каждой копии отдельно) -> склейка прошедших дублей -> seen -> роль.
+    """
     result = FilterResult()
-    deduped, dup_count = deduplicate_vacancies(vacancies)
-    if dup_count:
-        result.reason_counts["duplicate"] = dup_count
+    geo_passed: list[Vacancy] = []
 
-    for vac in deduped:
-        if vac.seen_hash in seen:
-            result.reason_counts["already_seen"] += 1
-            continue
+    for vac in vacancies:
+        vac.work_format = detect_work_format(vac)
+        assign_vacancy_identity(vac)
 
         not_freelance_ok, freelance_reason = check_not_freelance(vac, config=config)
         if not not_freelance_ok:
@@ -843,6 +1034,18 @@ def filter_vacancies(
             result.reason_counts[reason] += 1
             if vac.page_status != "blocked_or_timeout":
                 result.definitively_rejected_hashes.add(vac.seen_hash)
+            continue
+
+        geo_passed.append(vac)
+
+    deduped, dup_count, source_hashes_by_id = _deduplicate_with_source_hashes(geo_passed, config=config)
+    if dup_count:
+        result.reason_counts["duplicate"] = dup_count
+
+    for vac in deduped:
+        candidate_hashes = source_hashes_by_id.get(id(vac), set())
+        if vac.seen_hash in seen or any(h in seen for h in candidate_hashes):
+            result.reason_counts["already_seen"] += 1
             continue
 
         role_ok, role_reason, try_note = check_role_and_level(vac, config=config)
