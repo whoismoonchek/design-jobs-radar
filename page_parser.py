@@ -60,6 +60,16 @@ DEFAULT_JOB_BOARD_DOMAINS: tuple[str, ...] = (
     "careerjet.pl",
     "talent.com",
     "glassdoor.com",
+    "remoterocketship.com",
+    "himalayas.app",
+    "remoteok.com",
+    "weworkremotely.com",
+    "jobgether.com",
+    "jobrapido.com",
+    "jobted.pl",
+    "whatjobs.com",
+    "trovit.pl",
+    "jobsora.com",
 )
 
 CLOSED_VACANCY_PHRASES = (
@@ -163,6 +173,18 @@ _LISTING_PATH_END_RE = re.compile(
 _LISTING_TITLE_RE = re.compile(
     r"^(kariera|praca|oferty\s+pracy|do[łl][aą]cz\s+do\s+nas|rekrutacja|"
     r"careers?|jobs?|open\s+positions|join\s+us|work\s+with\s+us)(\s*[-|–—:].*)?$",
+    re.I,
+)
+_ROUNDUP_HEADING_RE = re.compile(
+    r"(?:"
+    r"\bjobs\s+in\b|"
+    r"\bjobs\s+found\b|"
+    r"\btotal\s+jobs\b|"
+    r"\bofert[ya]\s+pracy\b|"
+    r"\b\d[\d\s,.]*\+?\s*(?:aktualn\w*\s+|now\w*\s+|remote\s+)?(?:\w+\s+){0,3}"
+    r"(?:jobs|vacancies|open\s+positions|openings|ofert(?:y|\s+pracy)?|stanowisk[a]?|wakat(?:y|[oó]w))\b|"
+    r"\b(?:jobs|vacancies|open\s+positions|ofert[ya]\s+pracy|wolne\s+stanowiska)\s*[:(\-–—]?\s*\d+\b"
+    r")",
     re.I,
 )
 
@@ -591,6 +613,14 @@ def is_job_board_url(url: str, job_board_domains: list[str] | tuple[str, ...] | 
     return host_matches_excluded(url, domains)
 
 
+def is_roundup_heading(html_title: str, h1_text: str) -> bool:
+    """Возвращает True, если title или h1 явно указывают на страницу-подборку вакансий."""
+    return bool(
+        (html_title and _ROUNDUP_HEADING_RE.search(html_title))
+        or (h1_text and _ROUNDUP_HEADING_RE.search(h1_text))
+    )
+
+
 def parse_html_page(
     url: str,
     html_text: str,
@@ -619,6 +649,30 @@ def parse_html_page(
             page_status="closed",
             is_closed=True,
             classification="closed",
+        )
+
+    # Подборка по title или h1 на любом сайте ("Jobs in", "jobs found", "total jobs", "oferty/ofert pracy", число вакансий).
+    if is_roundup_heading(html_title, h1_text):
+        if not is_company:
+            # С агрегатора без одиночной вакансии по ссылкам не ходим.
+            return PageFetchResult(
+                url=url,
+                page_status="non_vacancy",
+                is_closed=False,
+                classification="listing",
+                discovered_links=[],
+            )
+        same_domain_links = _extract_same_domain_job_links(
+            base_url=url,
+            raw_links=inspector.links,
+            max_links=max_links_per_listing,
+        )
+        return PageFetchResult(
+            url=url,
+            page_status="listing",
+            is_closed=False,
+            classification="listing",
+            discovered_links=same_domain_links,
         )
 
     # 1. Приоритет: структурированный JSON-LD JobPosting.
@@ -661,7 +715,18 @@ def parse_html_page(
             vacancy=vacancy,
         )
 
-    # 2. Без JSON-LD JobPosting — отсеиваем статьи, курсы, портфолио и списки вакансий.
+    # 2. С сайтов из job_board_domains берём страницу ТОЛЬКО при наличии JSON-LD JobPosting.
+    # Иначе считаем её подборкой и по ссылкам с неё не ходим.
+    if not is_company:
+        return PageFetchResult(
+            url=url,
+            page_status="non_vacancy",
+            is_closed=False,
+            classification="listing",
+            discovered_links=[],
+        )
+
+    # 3. Для сайтов компаний без JSON-LD JobPosting отсеиваем статьи, курсы, портфолио и списки вакансий.
     parsed_url = urlparse(url)
     host = (parsed_url.netloc or "").lower().removeprefix("www.")
     path = parsed_url.path or ""
@@ -926,6 +991,12 @@ def _snippet_fallback_vacancy(
     job_board_domains: list[str] | tuple[str, ...] | None = None,
 ) -> Vacancy | None:
     """Если страница вернула 403/таймаут (не закрыта!), строит осторожный фоллбэк из сниппета Tavily."""
+    # С сайтов вакансий (job_board_domains) берём страницы только при подтверждённом JSON-LD JobPosting.
+    if is_job_board_url(candidate.url, job_board_domains):
+        return None
+    if is_roundup_heading(candidate.title, ""):
+        return None
+
     parsed_url = urlparse(candidate.url)
     host = (parsed_url.netloc or "").lower().removeprefix("www.")
     path = parsed_url.path or ""

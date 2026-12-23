@@ -266,7 +266,17 @@
       "infopraca.pl",
       "careerjet.pl",
       "talent.com",
-      "glassdoor.com"
+      "glassdoor.com",
+      "remoterocketship.com",
+      "himalayas.app",
+      "remoteok.com",
+      "weworkremotely.com",
+      "jobgether.com",
+      "jobrapido.com",
+      "jobted.pl",
+      "whatjobs.com",
+      "trovit.pl",
+      "jobsora.com"
     ],
     "jooble": {
       "enabled": true,
