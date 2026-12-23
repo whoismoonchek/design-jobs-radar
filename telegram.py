@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import html
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -92,16 +93,50 @@ def _format_date_line(vacancy: Vacancy) -> str:
     return "дата неизвестна"
 
 
+_POLAND_PART_RE = re.compile(r"\b(poland|polska)\b", re.I)
+
+
+def format_short_location(location: str | None) -> str:
+    """Сокращает место в карточке, если в нём больше 3 частей через запятую."""
+    raw = clean_whitespace(location)
+    if not raw:
+        return "Польша"
+
+    parts: list[str] = []
+    seen_lower: set[str] = set()
+    for part in raw.split(","):
+        cleaned = clean_whitespace(part)
+        key = cleaned.lower()
+        if cleaned and key not in seen_lower:
+            seen_lower.add(key)
+            parts.append(cleaned)
+
+    if len(parts) <= 3:
+        return ", ".join(parts) if parts else "Польша"
+
+    has_poland = any(_POLAND_PART_RE.search(p) for p in parts)
+    if has_poland:
+        other_count = len(parts) - 1
+        return f"Удалённо: Польша + ещё {other_count} стран"
+
+    rest_count = len(parts) - 3
+    return f"{', '.join(parts[:3])} и ещё {rest_count}"
+
+
 def _format_location_and_format(vacancy: Vacancy) -> str:
     ev = vacancy.evaluation
-    city = clean_whitespace(vacancy.location) or "Польша"
+    city = format_short_location(vacancy.location)
     if ev and ev.work_format:
         fmt = clean_whitespace(ev.work_format)
+        if city.startswith("Удалённо:") and fmt.lower() in ("удалённо", "удаленно", "remote"):
+            return f"{city} (формат уточнить)" if vacancy.format_check_note else city
         if vacancy.format_check_note:
             return f"{city} · {fmt} (формат уточнить)"
         return f"{city} · {fmt}"
     if vacancy.format_check_note:
         return f"{city} · формат уточнить"
+    if city.startswith("Удалённо:") and vacancy.work_format == "remote":
+        return city
     fmt = _WORK_FORMAT_RU.get(vacancy.work_format, "формат не указан")
     return f"{city} · {fmt}"
 
@@ -358,7 +393,7 @@ def format_unrated_vacancies_chunks(
         for vac in shown:
             title = escape_html(_truncate_plain(vac.title, 100))
             company = escape_html(_truncate_plain(vac.company or "Компания не указана", 70))
-            city = escape_html(_truncate_plain(vac.location or "Польша", 50))
+            city = escape_html(_truncate_plain(format_short_location(vac.location), 60))
             url = escape_html(vac.url.strip())
             if _is_valid_button_url(vac.url):
                 lines.append(f'• <a href="{url}">{title}</a> — {company}, {city}')
