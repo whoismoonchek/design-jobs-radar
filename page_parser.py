@@ -597,10 +597,8 @@ def _extract_text_with_trafilatura(html_text: str, url: str) -> str:
 
 
 def _company_fallback_from_url(url: str) -> str:
-    host = (urlparse(url).netloc or "").lower().removeprefix("www.")
-    if not host:
-        return ""
-    return host.split(".")[0].replace("-", " ").title()
+    """Возвращает чистый домен сайта компании без www. (например besta.wroc.pl)."""
+    return (urlparse(url).netloc or "").lower().split(":", 1)[0].removeprefix("www.")
 
 
 def get_job_board_domains(config: dict[str, Any] | None = None) -> list[str]:
@@ -685,7 +683,12 @@ def parse_html_page(
     # 1. Приоритет: структурированный JSON-LD JobPosting.
     if job_ld is not None:
         title = clean_whitespace(str(job_ld.get("title") or "")) or h1_text or html_title
-        company = _extract_company_from_jsonld(job_ld) or inspector.og_site_name or _company_fallback_from_url(url)
+        ld_company = _extract_company_from_jsonld(job_ld)
+        if is_company:
+            company = ld_company or inspector.og_site_name or _company_fallback_from_url(url)
+        else:
+            # Для сайтов вакансий не подставляем og:site_name или домен агрегатора как компанию.
+            company = ld_company
         location, work_format, lat, lon = _extract_job_location_from_jsonld(job_ld)
         date_iso = parse_iso_date(str(job_ld.get("datePosted") or ""))
         date_status = "published" if date_iso else "unknown"

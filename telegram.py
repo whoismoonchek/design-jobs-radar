@@ -165,6 +165,20 @@ def _format_location_and_format(vacancy: Vacancy) -> str:
     return f"{city} · {fmt}"
 
 
+def format_company_display(vacancy: Vacancy) -> str:
+    """Возвращает название компании; если его нет — домен для сайта компании (напр. besta.wroc.pl),
+    а для сайтов вакансий/агрегаторов — 'не указана'.
+    """
+    raw = clean_whitespace(vacancy.company)
+    if raw and raw.lower() not in ("не указана", "не указано", "unknown", "none", "null", "n/a"):
+        return raw
+    if vacancy.is_company_site and vacancy.url:
+        domain = (urlparse(vacancy.url).netloc or "").lower().split(":", 1)[0].removeprefix("www.")
+        if domain:
+            return domain
+    return "не указана"
+
+
 def _build_card_html(
     vacancy: Vacancy,
     max_summary_chars: int = 500,
@@ -187,7 +201,7 @@ def _build_card_html(
     if vacancy.format_check_note:
         lines.append("🔎 <i>формат уточнить</i>")
 
-    company = _truncate_plain(vacancy.company or "не указана", max_company_chars)
+    company = _truncate_plain(format_company_display(vacancy), max_company_chars)
     loc_fmt = _truncate_plain(_format_location_and_format(vacancy), 180)
     salary = (ev.salary if ev and ev.salary else vacancy.salary) or "не указана"
     contract = (ev.contract_type if ev and ev.contract_type else vacancy.contract_type) or "не указан"
@@ -269,7 +283,7 @@ def format_vacancy_card(vacancy: Vacancy, max_len: int = TELEGRAM_MAX_MESSAGE_LE
 
     # Крайний защитный случай (если max_len задан очень маленьким).
     safe_title = escape_html(_truncate_plain(vacancy.title, 80))
-    safe_company = escape_html(_truncate_plain(vacancy.company or "не указана", 60))
+    safe_company = escape_html(_truncate_plain(format_company_display(vacancy), 60))
     ev = vacancy.evaluation
     score = ev.score if ev else 0
     minimal_lines = [f"🎨 <b>{safe_title}</b>", f"🏢 {safe_company}"]
@@ -346,7 +360,7 @@ def format_overflow_list_chunks(
 
     def _format_row(vac: Vacancy) -> str:
         title = escape_html(_truncate_plain(vac.title, 110))
-        company = escape_html(_truncate_plain(vac.company or "Компания не указана", 80))
+        company = escape_html(_truncate_plain(format_company_display(vac), 80))
         url = escape_html(vac.url.strip())
         score = vac.evaluation.score if vac.evaluation else 0
         if _is_valid_button_url(vac.url):
@@ -435,7 +449,7 @@ def format_unrated_vacancies_chunks(
     else:
         for vac in shown:
             title = escape_html(_truncate_plain(vac.title, 100))
-            company = escape_html(_truncate_plain(vac.company or "Компания не указана", 70))
+            company = escape_html(_truncate_plain(format_company_display(vac), 70))
             city = escape_html(_truncate_plain(format_short_location(vac.location), 60))
             url = escape_html(vac.url.strip())
             if _is_valid_button_url(vac.url):
