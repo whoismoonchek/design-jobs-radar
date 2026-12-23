@@ -396,8 +396,8 @@ def build_batch_prompt(batch: list[tuple[int, Vacancy]], config: dict[str, Any])
         "- `summary_ru`: суть работы ОДНИМ коротким предложением на русском, строго по тексту вакансии.\n"
         "- `requirements`: массив до 4 главных требований из текста на русском (если требований в тексте нет — пустой массив []).\n"
         "- `missing_for_candidate`: массив того, чего кандидату не хватает по сравнению с текстом вакансии (например: 'InDesign', 'Опыт в компании от 1 года', 'Английский B2'), либо null, если пробелов по тексту нет.\n"
-        "- `polish_level`: требуемый уровень польского (напр. 'B2', 'свободный'), ТОЛЬКО если явно указан в тексте, иначе строго null.\n"
-        "- `english_level`: требуемый уровень английского (напр. 'B1', 'B2'), ТОЛЬКО если явно указан в тексте, иначе строго null.\n"
+        "- `polish_level`: уровень польского — ТОЛЬКО `A1`, `A2`, `B1`, `B2`, `C1`, `C2`, `'свободный'` или `'родной'`, если уровень явно указан в тексте; иначе строго `null` (НИКОГДА не пиши название языка вроде 'Polski' или 'Polish').\n"
+        "- `english_level`: уровень английского — ТОЛЬКО `A1`, `A2`, `B1`, `B2`, `C1`, `C2`, `'свободный'` или `'родной'`, если уровень явно указан в тексте; иначе строго `null` (НИКОГДА не пиши название языка вроде 'English' или 'Angielski').\n"
         "- `salary`: зарплата ТОЛЬКО если явно указана в тексте или salary_from_api, иначе строго null.\n"
         "- `contract_type`: тип договора/занятости ТОЛЬКО если указан в тексте или contract_from_api, иначе строго null.\n"
         "- `work_format`: одно из 'офис', 'гибрид', 'удалённо' ТОЛЬКО если понятно из данных, иначе строго null.\n"
@@ -414,6 +414,25 @@ def _clean_nullable_str(value: Any) -> str | None:
     if not cleaned or cleaned.lower() in ("null", "none", "н/д", "не указано", "не указана", "не указан"):
         return None
     return cleaned
+
+
+_CEFR_LEVEL_RE = re.compile(r"\b([ABC][12](?:\s*[/\-–]\s*[ABC][12])?)\b", re.I)
+
+
+def normalize_language_level(value: Any) -> str | None:
+    """Оставляет только допустимый уровень языка: A1–C2, 'свободный' или 'родной'; иначе None."""
+    cleaned = _clean_nullable_str(value)
+    if not cleaned:
+        return None
+    cefr_match = _CEFR_LEVEL_RE.search(cleaned)
+    if cefr_match:
+        return re.sub(r"\s+", "", cefr_match.group(1).upper())
+    lower = cleaned.lower()
+    if any(w in lower for w in ("свободн", "fluent", "biegł", "biegl", "zaawansowan", "płynn", "plynn")):
+        return "свободный"
+    if any(w in lower for w in ("родн", "native", "ojczyst")):
+        return "родной"
+    return None
 
 
 def _clean_str_list(value: Any, max_items: int) -> list[str]:
@@ -674,8 +693,8 @@ def evaluate_vacancies(
                 summary_ru=clean_whitespace(str(entry.get("summary_ru") or "")),
                 requirements=_clean_str_list(entry.get("requirements"), max_items=4),
                 missing_for_candidate=_clean_str_list(entry.get("missing_for_candidate"), max_items=5),
-                polish_level=_clean_nullable_str(entry.get("polish_level")),
-                english_level=_clean_nullable_str(entry.get("english_level")),
+                polish_level=normalize_language_level(entry.get("polish_level")),
+                english_level=normalize_language_level(entry.get("english_level")),
                 salary=_clean_nullable_str(entry.get("salary")) or vac.salary,
                 contract_type=_clean_nullable_str(entry.get("contract_type")) or vac.contract_type,
                 work_format=_clean_nullable_str(entry.get("work_format")),

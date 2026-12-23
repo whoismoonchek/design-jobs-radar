@@ -94,6 +94,30 @@ def _format_date_line(vacancy: Vacancy) -> str:
 
 
 _POLAND_PART_RE = re.compile(r"\b(poland|polska)\b", re.I)
+_CEFR_CARD_RE = re.compile(r"\b([ABC][12](?:\s*[/\-–]\s*[ABC][12])?)\b", re.I)
+_POLISH_REQUIRED_RE = re.compile(r"\b(польск\w*|polski\w*|polish)\b", re.I)
+_ENGLISH_REQUIRED_RE = re.compile(r"\b(английск\w*|angielsk\w*|english)\b", re.I)
+
+
+def _format_language_part(label: str, raw_level: str | None, required_in_text: bool) -> str | None:
+    """Форматирует строку языка без повтора его названия ('польский — B2' или 'польский — требуется')."""
+    cleaned = clean_whitespace(raw_level)
+    if cleaned:
+        cefr = _CEFR_CARD_RE.search(cleaned)
+        if cefr:
+            cefr_norm = re.sub(r"\s+", "", cefr.group(1).upper())
+            return f"{label} — {cefr_norm}"
+        lower = cleaned.lower()
+        if any(w in lower for w in ("свободн", "fluent", "biegł", "biegl")):
+            return f"{label} — свободный"
+        if any(w in lower for w in ("родн", "native", "ojczyst")):
+            return f"{label} — родной"
+        if lower not in ("null", "none", "н/д", "не указан", "не указано"):
+            # Любой текст без конкретного уровня (напр. "Polski", "wymagany") -> "требуется", без повтора названия языка.
+            return f"{label} — требуется"
+    if required_in_text:
+        return f"{label} — требуется"
+    return None
 
 
 def format_short_location(location: str | None) -> str:
@@ -188,10 +212,22 @@ def _build_card_html(
             lines.append("\n✅ <b>Требования:</b>\n" + "\n".join(req_lines))
 
     lang_parts: list[str] = []
-    if ev and ev.polish_level:
-        lang_parts.append(f"польский — {ev.polish_level}")
-    if ev and ev.english_level:
-        lang_parts.append(f"английский — {ev.english_level}")
+    if ev:
+        req_and_missing_text = " ".join((ev.requirements or []) + (ev.missing_for_candidate or []))
+        pl_part = _format_language_part(
+            "польский",
+            ev.polish_level,
+            required_in_text=bool(_POLISH_REQUIRED_RE.search(req_and_missing_text)),
+        )
+        en_part = _format_language_part(
+            "английский",
+            ev.english_level,
+            required_in_text=bool(_ENGLISH_REQUIRED_RE.search(req_and_missing_text)),
+        )
+        if pl_part:
+            lang_parts.append(pl_part)
+        if en_part:
+            lang_parts.append(en_part)
     if lang_parts:
         lines.append(f"🌐 <b>Языки:</b> {escape_html(', '.join(lang_parts))}")
 
