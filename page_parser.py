@@ -187,10 +187,10 @@ _ROUNDUP_HEADING_RE = re.compile(
     r"\bjobs\s+in\b|"
     r"\bjobs\s+found\b|"
     r"\btotal\s+jobs\b|"
-    r"\bofert[ya]\s+pracy\b|"
+    r"\boferty?\s+pracy\b|"
     r"\b\d[\d\s,.]*\+?\s*(?:aktualn\w*\s+|now\w*\s+|remote\s+)?(?:\w+\s+){0,3}"
     r"(?:jobs|vacancies|open\s+positions|openings|ofert(?:y|\s+pracy)?|stanowisk[a]?|wakat(?:y|[oó]w))\b|"
-    r"\b(?:jobs|vacancies|open\s+positions|ofert[ya]\s+pracy|wolne\s+stanowiska)\s*[:(\-–—]?\s*\d+\b"
+    r"\b(?:jobs|vacancies|open\s+positions|oferty?\s+pracy|wolne\s+stanowiska)\s*[:(\-–—]?\s*\d+\b"
     r")",
     re.I,
 )
