@@ -24,17 +24,21 @@ from ai import (
     evaluate_vacancies,
     generate_with_retry,
     is_daily_quota_error,
+    normalize_language_level,
 )
 from main import run_pipeline
 from models import EvaluationResult, Vacancy
 from storage import assign_vacancy_identity, load_seen
 from telegram import (
     TELEGRAM_MAX_MESSAGE_LEN,
+    UNKNOWN_DATE_CARD_HEADER,
     build_open_button_markup,
     deliver_unrated_vacancies,
     deliver_vacancies,
+    format_company_display,
     format_empty_message,
     format_overflow_list_chunks,
+    format_short_location,
     format_unrated_vacancies_chunks,
     format_vacancy_card,
     plan_telegram_delivery,
@@ -568,7 +572,7 @@ class TestAIAndTelegram(unittest.TestCase):
         self.assertIn("Дата неизвестна", list_text)
         self.assertEqual(len(list_vacs), 8)  # 3 dated + 5 unknown
 
-        # Если с датой 2 и без даты 3 -> 2 карточки + заголовок "Дата неизвестна" + 3 карточки без даты
+        # Если с датой 2 и без даты 3 -> 2 карточки + 3 карточки без даты (БЕЗ отдельного сообщения-заголовка!)
         sess = _FakeTelegramSession()
         sent_hashes: list[str] = []
         res = deliver_vacancies(
@@ -586,9 +590,113 @@ class TestAIAndTelegram(unittest.TestCase):
         self.assertEqual(res.sent_cards, 5)
         self.assertEqual(res.sent_unknown_cards, 3)
         self.assertEqual(len(sent_hashes), 5)
+        # 5 карточек + 1 заметка про Adzuna = 6 сообщений (никакого отдельного сообщения "Дата неизвестна"!)
+        self.assertEqual(len(sess.sent_payloads), 6)
         texts = [p["text"] for p in sess.sent_payloads]
-        self.assertTrue(any("Дата неизвестна" in t for t in texts))
+        self.assertNotIn("📅 <b>Дата неизвестна</b>", texts)
+        # Первая карточка блока без даты (индекс 2) начинается с нужной строки, а 2-я и 3-я — нет
+        self.assertTrue(texts[2].startswith(f"<b>{UNKNOWN_DATE_CARD_HEADER}</b>"))
+        self.assertNotIn(UNKNOWN_DATE_CARD_HEADER, texts[3])
+        self.assertNotIn(UNKNOWN_DATE_CARD_HEADER, texts[4])
         self.assertTrue(any("Adzuna" in t for t in texts))
+
+    # --- Пункты 5, 6, 7, 8: 40 стран, языки без "польский — Polski", строгость Gemini, домен компании ---
+
+    def test_40_countries_location_shortened_and_language_no_repeat_and_company_domain_fallback(self) -> None:
+        # Пункт 5: список из 40 стран с Poland -> "Удалённо: Польша + ещё 39 стран"
+        countries_40 = ", ".join(["Poland"] + [f"Country{i}" for i in range(1, 40)])
+        self.assertEqual(format_short_location(countries_40), "Удалённо: Польша + ещё 39 стран")
+
+        # Список из 6 стран без Poland -> первые 3 и "и ещё 3"
+        countries_6 = "Austria, Belgium, France, Germany, Italy, Spain"
+        self.assertEqual(format_short_location(countries_6), "Austria, Belgium, France и ещё 3")
+
+        # Пункт 6: "польский — Polski" никогда не появляется; при отсутствии уровня -> "польский — требуется"
+        self.assertIsNone(normalize_language_level("Polski"))
+        self.assertEqual(normalize_language_level("Polish B2"), "B2")
+        self.assertEqual(normalize_language_level("свободный"), "свободный")
+        self.assertEqual(normalize_language_level("родной"), "родной")
+
+        vac_lang = _make_evaluated_vacancy(55, score=8)
+        vac_lang.location = countries_40
+        vac_lang.work_format = "remote"
+        vac_lang.company = ""
+        vac_lang.is_company_site = True
+        vac_lang.url = "https://www.besta.wroc.pl/kariera/grafik"
+        assert vac_lang.evaluation is not None
+        vac_lang.evaluation.work_format = "удалённо"
+        vac_lang.evaluation.polish_level = "Polski"  # эмулируем кривой ответ модели
+        vac_lang.evaluation.english_level = None
+        vac_lang.evaluation.requirements = ["Photoshop", "Знание английского языка"]
+        vac_lang.evaluation.missing_for_candidate = ["InDesign", "Meta Ads"]
+
+        card = format_vacancy_card(vac_lang)
+        self.assertIn("Удалённо: Польша + ещё 39 стран", card)
+        self.assertNotIn("польский — Polski", card)
+        self.assertIn("польский — требуется", card)
+        self.assertIn("английский — требуется", card)
+        self.assertIn("Чего не хватает:</b> InDesign; Meta Ads", card)
+        # Пункт 8: пустая компания на сайте компании -> домен besta.wroc.pl; на агрегаторе -> "не указана"
+        self.assertIn("besta.wroc.pl", card)
+        vac_board = Vacancy(
+            title="Grafik",
+            company="",
+            location="Wrocław",
+            url="https://rocketjobs.pl/oferta/123",
+            source="tavily",
+            is_company_site=False,
+        )
+        self.assertEqual(format_company_display(vac_board), "не указана")
+
+        # Пункт 7: строгий промпт и ограничение оценки <= 8 при непустых пробелах
+        prompt = build_batch_prompt([(1, vac_lang)], self.config)
+        self.assertIn("КАЖДОЕ требование", prompt)
+        self.assertIn("Meta Ads", prompt)
+        self.assertIn("9–10", prompt)
+
+        vac_eval_test = _make_evaluated_vacancy(56)
+        vac_eval_test.evaluation = None
+
+        def generous_handler(call: int, m: str, contents: str, cfg: Any) -> _FakeGeminiResp:
+            return _FakeGeminiResp(
+                json.dumps(
+                    {
+                        "evaluations": [
+                            {
+                                "id": 1,
+                                "suitable": True,
+                                "score": 10,
+                                "title_ru": "Графический дизайнер",
+                                "summary_ru": "Баннеры и реклама.",
+                                "requirements": ["Photoshop", "InDesign"],
+                                "missing_for_candidate": ["InDesign", "TikTok Ads"],
+                                "polish_level": "Polski",
+                                "english_level": "B2",
+                                "salary": None,
+                                "contract_type": None,
+                                "work_format": "гибрид",
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                )
+            )
+
+        res_strict = evaluate_vacancies(
+            vacancies=[vac_eval_test],
+            api_key="dummy",
+            model="gemini-3.8-flash",
+            config=self.config,
+            client=_FakeGeminiClient(generous_handler),
+            sleep_fn=lambda _: None,
+        )
+        self.assertEqual(len(res_strict.suitable), 1)
+        ev_out = res_strict.suitable[0].evaluation
+        assert ev_out is not None
+        self.assertEqual(ev_out.score, 8)  # 9–10 запрещено при наличии пробелов
+        self.assertIsNone(ev_out.polish_level)  # "Polski" отброшено -> None
+        self.assertEqual(ev_out.english_level, "B2")
+        self.assertEqual(ev_out.missing_for_candidate, ["InDesign", "TikTok Ads"])
 
     def test_empty_message_includes_failed_sources(self) -> None:
         msg = format_empty_message(["Jooble", "Tavily"])
@@ -654,6 +762,7 @@ class TestAIAndTelegram(unittest.TestCase):
                         },
                     )(),
                 ),
+                patch("main.verify_vacancies_before_send", side_effect=lambda vacancies, config: (vacancies, set())),
                 patch("main.deliver_unrated_vacancies", side_effect=_fake_deliver_unrated),
             ):
                 rc = run_pipeline(
@@ -693,6 +802,7 @@ class TestAIAndTelegram(unittest.TestCase):
                         },
                     )(),
                 ),
+                patch("main.verify_vacancies_before_send", side_effect=lambda vacancies, config: (vacancies, set())),
                 patch(
                     "main.deliver_vacancies",
                     return_value=type("Del", (), {"all_succeeded": False, "sent_cards": 0, "sent_list_items": 0})(),
@@ -737,6 +847,7 @@ class TestAIAndTelegram(unittest.TestCase):
                         },
                     )(),
                 ),
+                patch("main.verify_vacancies_before_send", side_effect=lambda vacancies, config: (vacancies, set())),
                 patch("main.deliver_vacancies", side_effect=_fake_deliver),
             ):
                 rc3 = run_pipeline(
@@ -842,6 +953,7 @@ class TestAIAndTelegram(unittest.TestCase):
                         },
                     )(),
                 ),
+                patch("main.verify_vacancies_before_send", side_effect=lambda vacancies, config: (vacancies, set())),
                 patch("main.deliver_vacancies", side_effect=_fake_deliver),
             ):
                 rc = run_pipeline(
@@ -915,6 +1027,77 @@ class TestAIAndTelegram(unittest.TestCase):
         # Проверка уровня ERROR у шумных логгеров (пункт 5)
         for name in ("trafilatura", "httpx2", "google_genai"):
             self.assertEqual(logging.getLogger(name).level, logging.ERROR)
+
+    def test_pipeline_presend_check_removes_closed_into_seen_and_delivers_403(self) -> None:
+        v_closed = _make_evaluated_vacancy(11, score=9, title="Junior Grafik Closed", company="Closed Co")
+        v_closed.url = "https://closedco.pl/kariera/grafik"
+        v_403 = _make_evaluated_vacancy(12, score=8, title="Junior Grafik 403", company="WAF Co")
+        v_403.url = "https://wafco.pl/kariera/grafik"
+        assign_vacancy_identity(v_closed)
+        assign_vacancy_identity(v_403)
+
+        env = {
+            "GEMINI_API_KEY": "fake-gemini",
+            "TELEGRAM_BOT_TOKEN": "123:FAKE",
+            "TELEGRAM_CHAT_ID": "999",
+            "JOOBLE_API_KEY": "fake-jooble",
+            "ADZUNA_APP_ID": "",
+            "ADZUNA_APP_KEY": "",
+            "TAVILY_API_KEY": "",
+        }
+        now = datetime(2026, 12, 23, 10, 0, tzinfo=timezone.utc)
+        delivered_urls: list[str] = []
+
+        def _fake_deliver(**kwargs: Any) -> Any:
+            delivered_urls.extend(v.url for v in kwargs["vacancies"])
+            on_sent = kwargs.get("on_sent")
+            if on_sent:
+                on_sent(kwargs["vacancies"])
+            return type("Del", (), {"all_succeeded": True, "sent_cards": len(kwargs["vacancies"]), "sent_list_items": 0})()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seen_path = Path(tmp) / "seen.json"
+            last_run_path = Path(tmp) / "last_run.txt"
+            with (
+                patch.dict(os.environ, env, clear=False),
+                patch("main.fetch_jooble_vacancies", return_value=([v_closed, v_403], False)),
+                patch("main.fetch_adzuna_vacancies", return_value=([], False)),
+                patch("main.fetch_tavily_candidates", return_value=([], False)),
+                patch(
+                    "main.evaluate_vacancies",
+                    return_value=type(
+                        "Res",
+                        (),
+                        {
+                            "suitable": [v_closed, v_403],
+                            "rejected_hashes": set(),
+                            "evaluated_count": 2,
+                            "unevaluated_count": 0,
+                            "requests_used": 1,
+                            "failed": False,
+                            "all_models_unavailable": False,
+                            "daily_quota_exhausted": False,
+                        },
+                    )(),
+                ),
+                patch(
+                    "main.verify_vacancies_before_send",
+                    return_value=([v_403], {v_closed.seen_hash}),
+                ),
+                patch("main.deliver_vacancies", side_effect=_fake_deliver),
+            ):
+                rc = run_pipeline(
+                    config=self.config,
+                    force_run=True,
+                    seen_path=seen_path,
+                    last_run_path=last_run_path,
+                    now_utc=now,
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(delivered_urls, [v_403.url])
+            saved_seen = load_seen(seen_path)
+            self.assertIn(v_closed.seen_hash, saved_seen)
+            self.assertIn(v_403.seen_hash, saved_seen)
 
 
 if __name__ == "__main__":

@@ -244,14 +244,18 @@ class TestStorageAndSources(unittest.TestCase):
     def test_config_tavily_excludes_jooble_and_adzuna_and_strip_html_unescapes_first(self) -> None:
         config = json.loads((Path(__file__).resolve().parent.parent / "config.json").read_text(encoding="utf-8"))
         excl = config["sources"]["tavily"]["exclude_domains"]
+        freelance = config["sources"]["freelance_domains"]
         self.assertIn("jooble.org", excl)
         self.assertIn("adzuna.pl", excl)
+        self.assertIn("freelancer.com", freelance)
+        self.assertIn("upwork.com", freelance)
 
         mock_sess = _MockSession(
             {
                 "results": [
                     {"title": "Jooble", "url": "https://pl.jooble.org/desc/123", "content": "x"},
                     {"title": "Adzuna", "url": "https://www.adzuna.pl/details/123", "content": "x"},
+                    {"title": "Freelancer", "url": "https://www.freelancer.com/projects/design", "content": "x"},
                     {"title": "Company", "url": "https://studio.pl/kariera/grafik", "content": "x"},
                 ]
             }
@@ -259,6 +263,7 @@ class TestStorageAndSources(unittest.TestCase):
         small_cfg = {
             "limits": {"max_tavily_requests": 1},
             "sources": {
+                "freelance_domains": freelance,
                 "tavily": {
                     "enabled": True,
                     "search_depth": "basic",
@@ -267,7 +272,7 @@ class TestStorageAndSources(unittest.TestCase):
                     "max_results": 5,
                     "exclude_domains": excl,
                     "queries": ["kariera grafik Wrocław"],
-                }
+                },
             },
         }
         cands, failed = fetch_tavily_candidates(
@@ -277,6 +282,7 @@ class TestStorageAndSources(unittest.TestCase):
             delay_seconds=0.0,
         )
         self.assertFalse(failed)
+        self.assertIn("freelancer.com", mock_sess.calls[0]["json"]["exclude_domains"])
         self.assertEqual([c.url for c in cands], ["https://studio.pl/kariera/grafik"])
 
         # Пункт 8: strip_html сначала декодирует HTML-сущности, потом удаляет теги

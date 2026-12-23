@@ -10,7 +10,7 @@ from typing import Any
 
 import requests
 
-from models import SourceCandidate
+from models import SourceCandidate, Vacancy
 from page_parser import (
     DomainPoliteFetcher,
     crawl_company_pages,
@@ -18,6 +18,7 @@ from page_parser import (
     is_job_board_url,
     order_wave1_candidates_round_robin,
     parse_html_page,
+    verify_vacancies_before_send,
 )
 
 
@@ -509,6 +510,116 @@ class TestPageParser(unittest.TestCase):
         company_selected = [c for c in ordered if not is_job_board_url(c.url)]
         self.assertEqual(len(board_selected), 20)
         self.assertEqual(len(company_selected), 25)
+
+    # --- Пункт 2: агрегаторы без JSON-LD JobPosting и подборки по title/h1 ---
+
+    def test_remote_rocketship_roundup_without_jsonld_rejected_and_links_not_followed(self) -> None:
+        self.assertTrue(is_job_board_url("https://www.remoterocketship.com/jobs/graphic-design/poland"))
+        self.assertTrue(is_job_board_url("https://himalayas.app/jobs/graphic-designer"))
+        self.assertTrue(is_job_board_url("https://jobsora.com/pl/praca-grafik"))
+
+        rr_html = """
+        <html><head><title>Remote Graphic Design Jobs in Poland</title></head>
+        <body>
+          <h1>Remote Graphic Design Jobs in Poland</h1>
+          <p>Browse 45 remote graphic design jobs in Poland. Apply now! Requirements: Photoshop, Figma. We offer remote work.</p>
+          <a href="/company/foo/jobs/junior-graphic-designer">Junior Graphic Designer</a>
+        </body></html>
+        """
+        res = parse_html_page("https://www.remoterocketship.com/jobs/graphic-design/poland", rr_html)
+        self.assertEqual(res.classification, "listing")
+        self.assertEqual(res.page_status, "non_vacancy")
+        self.assertIsNone(res.vacancy)
+        self.assertEqual(res.discovered_links, [])
+
+        # На любом сайте (даже не в job_board_domains) title/h1 с "jobs found" / "ofert pracy" / числом вакансий -> подборка
+        for heading in ("120 jobs found", "Total jobs: 35", "48 ofert pracy — Grafik", "Oferty pracy Wrocław"):
+            any_site_html = f"""
+            <html><head><title>{heading}</title></head>
+            <body><h1>{heading}</h1>
+            <p>Poszukujemy grafika, wymagania Photoshop, aplikuj i wyślij CV, oferujemy umowę o pracę.</p></body></html>
+            """
+            res_any = parse_html_page("https://somecompany.pl/praca/lista", any_site_html)
+            self.assertEqual(res_any.classification, "listing", msg=f"Should be listing for heading '{heading}'")
+            self.assertIsNone(res_any.vacancy)
+
+        # Сайт из job_board_domains без JSON-LD, даже без заголовка-подборки -> всё равно НЕ вакансия и без перехода по ссылкам
+        plain_board_html = """
+        <html><head><title>Junior Graphic Designer</title></head>
+        <body><h1>Junior Graphic Designer</h1>
+        <p>We are looking for a Junior Graphic Designer. Requirements: Photoshop, Figma. What we offer: remote work. Apply now!</p>
+        <a href="/jobs/another-graphic-designer">Another Graphic Designer</a></body></html>
+        """
+        res_board_no_ld = parse_html_page("https://himalayas.app/jobs/junior-graphic-designer", plain_board_html)
+        self.assertEqual(res_board_no_ld.classification, "listing")
+        self.assertIsNone(res_board_no_ld.vacancy)
+        self.assertEqual(res_board_no_ld.discovered_links, [])
+
+    # --- Пункт 3: проверка ссылок перед отправкой (закрытая фраза, 404/410 vs 403/таймаут/robots) ---
+
+    def test_verify_vacancies_before_send_removes_closed_and_keeps_403_timeout_robots(self) -> None:
+        robots_disallow = "User-agent: *\nDisallow: /blocked-by-robots/\n"
+        closed_html = "<html><body><h1>Uwaga</h1><p>Oferta pracy nie jest już dostępna.</p></body></html>"
+        alive_html = "<html><body><h1>Junior Grafik</h1><p>Aplikuj już dziś!</p></body></html>"
+
+        fake_session = _FakeSession(
+            {
+                "https://closed.pl/robots.txt": _FakeResponse(404),
+                "https://closed.pl/job/1": _FakeResponse(
+                    200,
+                    closed_html,
+                    "https://closed.pl/job/1",
+                    content_type="text/html",
+                    content=closed_html.encode("utf-8"),
+                ),
+                "https://gone.pl/robots.txt": _FakeResponse(404),
+                "https://gone.pl/job/2": _FakeResponse(410, "Gone", "https://gone.pl/job/2"),
+                "https://waf.pl/robots.txt": _FakeResponse(404),
+                "https://waf.pl/job/3": _FakeResponse(403, "Forbidden", "https://waf.pl/job/3"),
+                "https://slow.pl/robots.txt": _FakeResponse(404),
+                "https://slow.pl/job/4": requests.Timeout("timed out"),
+                "https://robots.pl/robots.txt": _FakeResponse(200, robots_disallow, "https://robots.pl/robots.txt", "text/plain"),
+                "https://ok.pl/robots.txt": _FakeResponse(404),
+                "https://ok.pl/job/6": _FakeResponse(200, alive_html, "https://ok.pl/job/6", content=alive_html.encode("utf-8")),
+            }
+        )
+        fetcher = DomainPoliteFetcher(max_pages=50, timeout_seconds=10, same_domain_delay=0.0, session=fake_session)  # type: ignore[arg-type]
+
+        v_closed = Vacancy(title="G1", company="C1", location="Wrocław", url="https://closed.pl/job/1", source="jooble", seen_hash="a" * 64)
+        v_gone = Vacancy(title="G2", company="C2", location="Wrocław", url="https://gone.pl/job/2", source="jooble", seen_hash="b" * 64)
+        v_403 = Vacancy(title="G3", company="C3", location="Wrocław", url="https://waf.pl/job/3", source="jooble", seen_hash="c" * 64)
+        v_timeout = Vacancy(title="G4", company="C4", location="Wrocław", url="https://slow.pl/job/4", source="jooble", seen_hash="d" * 64)
+        v_robots = Vacancy(title="G5", company="C5", location="Wrocław", url="https://robots.pl/blocked-by-robots/job/5", source="jooble", seen_hash="e" * 64)
+        v_ok = Vacancy(title="G6", company="C6", location="Wrocław", url="https://ok.pl/job/6", source="jooble", seen_hash="f" * 64)
+
+        alive, closed_hashes = verify_vacancies_before_send(
+            vacancies=[v_closed, v_gone, v_403, v_timeout, v_robots, v_ok],
+            config={"limits": {"max_presend_checks": 50, "presend_timeout_seconds": 10, "same_domain_delay_seconds": 0.0}},
+            fetcher=fetcher,
+        )
+        self.assertEqual([v.url for v in alive], [v_403.url, v_timeout.url, v_robots.url, v_ok.url])
+        self.assertEqual(closed_hashes, {"a" * 64, "b" * 64})
+        self.assertNotIn("https://robots.pl/blocked-by-robots/job/5", fake_session.requested_urls)
+
+    # --- Пункт 8: домен компании при отсутствии названия vs пусто для агрегаторов ---
+
+    def test_missing_company_uses_full_domain_for_company_site_and_empty_for_job_board(self) -> None:
+        html_no_org = """
+        <html><head><title>Grafik komputerowy</title>
+        <script type="application/ld+json">
+        {"@type": "JobPosting", "title": "Grafik komputerowy", "datePosted": "2026-12-20",
+         "description": "Photoshop, Figma, banery."}
+        </script></head><body><h1>Grafik komputerowy</h1></body></html>
+        """
+        res_company = parse_html_page("https://www.besta.wroc.pl/kariera/grafik", html_no_org)
+        assert res_company.vacancy is not None
+        self.assertTrue(res_company.vacancy.is_company_site)
+        self.assertEqual(res_company.vacancy.company, "besta.wroc.pl")
+
+        res_board = parse_html_page("https://rocketjobs.pl/oferta/grafik-1", html_no_org)
+        assert res_board.vacancy is not None
+        self.assertFalse(res_board.vacancy.is_company_site)
+        self.assertEqual(res_board.vacancy.company, "")
 
 
 if __name__ == "__main__":

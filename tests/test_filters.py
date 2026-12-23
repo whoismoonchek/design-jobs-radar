@@ -556,6 +556,95 @@ class TestFilters(unittest.TestCase):
             self.assertFalse(ok_bad, msg=f"Should reject excluded role '{bad_title}'")
             self.assertEqual(reason_bad, "excluded_role")
 
+    # --- Биржи фриланса (пункт 1) и склейка дублей по удалёнке/списку стран (пункт 4) ---
+
+    def test_freelance_platforms_and_subdomains_are_rejected(self) -> None:
+        freelance_urls = [
+            "https://www.freelancer.com/projects/graphic-design/logo-123",
+            "https://pl.freelancer.pl/projects/grafika/baner",
+            "https://jobs.upwork.com/job/graphic-designer",
+            "https://useme.com/pl/jobs/grafik-123",
+            "https://www.fiverr.com/gigs/thumbnail-designer",
+        ]
+        vacs = [
+            Vacancy(
+                title=f"Junior Graphic Designer {idx}",
+                company=f"Client {idx}",
+                location="Wrocław",
+                url=u,
+                source="jooble",
+                date_iso="2026-12-20",
+                date_status="updated",
+                description="Photoshop, Figma, banery, social media.",
+            )
+            for idx, u in enumerate(freelance_urls)
+        ]
+        res = filter_vacancies(vacs, seen={}, config=self.config, today_utc=self.today)
+        self.assertEqual(len(res.kept), 0)
+        self.assertEqual(res.reason_counts["freelance_platform"], len(freelance_urls))
+
+    def test_deduplication_merges_bluebinary_wroclaw_and_country_list_keeping_company_url(self) -> None:
+        v_jooble = Vacancy(
+            title="Graphic Designer",
+            company="BLUEBINARY",
+            location="Wrocław",
+            url="https://pl.jooble.org/desc/98765",
+            source="jooble",
+            is_company_site=False,
+            date_iso="2026-12-20",
+            date_status="updated",
+            salary="6000 - 7500 PLN",
+            contract_type="B2B",
+            description="Graphic Designer role (Photoshop, Figma).",
+        )
+        v_company = Vacancy(
+            title="Graphic Designer",
+            company="BLUEBINARY Sp. z o.o.",
+            location="Austria, Belgium, Bulgaria, Croatia, France, Germany, Poland, Spain",
+            url="https://bluebinary.com/careers/graphic-designer",
+            source="tavily",
+            is_company_site=True,
+            work_format="remote",
+            date_iso=None,
+            date_status="unknown",
+            salary=None,
+            contract_type=None,
+            description="Fully remote Graphic Designer across Europe. Photoshop, Figma.",
+        )
+        deduped, removed = deduplicate_vacancies([v_jooble, v_company])
+        self.assertEqual(removed, 1)
+        self.assertEqual(len(deduped), 1)
+        winner = deduped[0]
+        self.assertEqual(winner.url, "https://bluebinary.com/careers/graphic-designer")
+        self.assertTrue(winner.is_company_site)
+        self.assertEqual(winner.salary, "6000 - 7500 PLN")
+        self.assertEqual(winner.contract_type, "B2B")
+        self.assertEqual(winner.date_iso, "2026-12-20")
+        self.assertEqual(winner.date_status, "updated")
+
+        # Две офлайн-вакансии в разных конкретных городах НЕ склеиваются
+        v_wro = Vacancy(
+            title="Grafik komputerowy",
+            company="Drukarnia X",
+            location="Wrocław",
+            url="https://drukarnia.pl/wroclaw",
+            source="jooble",
+            work_format="office",
+            description="Praca stacjonarna we Wrocławiu.",
+        )
+        v_krk = Vacancy(
+            title="Grafik komputerowy",
+            company="Drukarnia X",
+            location="Kraków",
+            url="https://drukarnia.pl/krakow",
+            source="jooble",
+            work_format="office",
+            description="Praca stacjonarna w Krakowie.",
+        )
+        deduped_cities, removed_cities = deduplicate_vacancies([v_wro, v_krk])
+        self.assertEqual(removed_cities, 0)
+        self.assertEqual(len(deduped_cities), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
