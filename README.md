@@ -1,119 +1,131 @@
-<!-- Документация проекта design-jobs-radar: понятное описание работы бота для дизайнера, устройство файлов и запуск. -->
-# Design Jobs Radar
+![Design Jobs Radar](docs/images/banner.png)
 
-Автоматический бот на Python 3.11, который регулярно ищет свежие вакансии графического дизайнера в Польше (Вроцлав + 26 км в любом формате и вся остальная Польша — только полностью удалённо), отсеивает лишнее, оценивает совпадение под твой профиль через Gemini и присылает готовые карточки на русском в Telegram.
+English | [Русский](README.ru.md)
 
-## Как это работает
+**Design Jobs Radar looks for graphic design jobs in Poland once a week and sends the good ones to your Telegram.** It checks job sites and company websites, removes old and unsuitable offers, compares the rest with your skills and tells you what you're missing.
 
-Если представить работу бота как обычный рабочий процесс дизайнера, вакансия проходит шесть простых шагов:
+It's made for people starting out: internships, junior roles and jobs that ask for a couple of years of experience at most.
 
-1. **Проверка «не рано ли запускаться»**
-   Бот заглядывает в файл `data/last_run.txt`. Если прошлый успешный запуск был меньше 48 часов назад (например, основной запуск уже сработал через `cron-job.org`, а потом проснулся запасной таймер GitHub), бот спокойно завершается, чтобы не присылать дубли. Кнопка `force` в GitHub Actions позволяет обойти это ожидание вручную.
+<img src="docs/images/example-en.png" width="420" alt="Example message: job title, company, city, salary, requirements, what you're missing and a match score">
 
-2. **Поиск вакансий в трёх местах**
-   Бот собирает свежие объявления сразу из двух агрегаторов (**Jooble** и **Adzuna**) и ищет прямые страницы карьеры на сайтах компаний через **Tavily** (до 60 запросов за запуск — все запросы выполняются сразу, без привязки ко дню недели). Если у какого-то источника нет ключа или он временно не отвечает, бот не падает: просто пишет предупреждение и продолжает с остальными.
+*An example with a made-up job.*
 
-3. **Аккуратное чтение сайтов компаний**
-   Ссылки из Tavily бот открывает сам (до 100 страниц за запуск, до 5 одновременно, но к одному сайту — строго по очереди, чтобы не перегружать чужой сервер). Перед открытием проверяет `robots.txt`, корректно определяет кодировку HTML (заголовок → `<meta charset>` → автоопределение → UTF-8, чтобы не ломать польские буквы) и не обходит защиту сайтов.
-   - Кандидаты из Tavily берутся **по кругу по всем запросам** (сначала 1-я ссылка каждого запроса, потом 2-я и т.д., не больше 3 страниц с одного домена в первой волне), чтобы первые запросы не съедали весь бюджет.
-   - Бюджет делится на две волны: **до 60 страниц** на первую волну и **минимум 40 страниц** на отдельные вакансии внутри найденных страниц «Kariera» (тоже по кругу между доменами); неиспользованный остаток одной волны автоматически передаётся другой.
-   - Биржи фриланса (`freelancer.com`, `freelancer.pl`, `upwork.com`, `fiverr.com`, `useme.com`, `oferia.pl`, `peopleperhour.com`, `guru.com` и поддомены) вынесены в `config.json` → `freelance_domains`, исключены из Tavily и отбрасываются в фильтрах.
-   - Крупные доски вакансий (`rocketjobs.pl`, `justjoin.it`, `nofluffjobs.com`, `olx.pl`, `gowork.pl`, `aplikuj.pl`, `praca.pl`, `infopraca.pl`, `careerjet.pl`, `talent.com`, `glassdoor.com`, `remoterocketship.com`, `himalayas.app`, `remoteok.com`, `weworkremotely.com`, `jobgether.com`, `jobrapido.com`, `jobted.pl`, `whatjobs.com`, `trovit.pl`, `jobsora.com` и поддомены) помечаются как агрегаторы (`is_company_site=False`), ограничены **20 страницами** в первой волне и берутся **только если на странице есть `JSON-LD JobPosting`** (иначе считаются подборкой и по ссылкам с них бот не ходит); `jooble.org` и `adzuna.pl` полностью исключены из Tavily.
-   - На любом сайте страницы, где в `title` или `h1` есть *«Jobs in»*, *«jobs found»*, *«total jobs»*, *«oferty pracy»*, *«ofert pracy»* или число вакансий, считаются подборкой, а не отдельной вакансией.
-   - Сначала бот ищет структурированную карточку `JSON-LD JobPosting`, а если её нет (на сайте компании) — извлекает чистый текст через `trafilatura`. Статьи, блоги, курсы и портфолио отбрасываются.
+## What it does for you
 
-4. **Быстрая фильтрация кодом и склейка дублей**
-   До того как тратить лимиты ИИ, бот сам отсеивает всё явно неподходящее (бесплатно и без записи в `data/seen.json`):
-   - закрытые страницы (`404`/`410` или фразы вроде *«oferta nieaktualna»*, *«rekrutacja zakończona»*; при этом код `403` или таймаут закрытием не считаются);
-   - объявления старше 45 дней или с истёкшим `validThrough` (если даты нет — бот её не выдумывает, а помечает как «Дата неизвестна», но отбрасывает страницы, где по тексту видно, что набор был в прошлые годы);
-   - ложные срабатывания на польское слово *«grafik»* в значении «график работы» (*elastyczny grafik*, *grafik pracy/zmian/dyżurów*, *grafik ustalany*): вакансия проходит только при дизайнерской роли в названии (включая *graficzka* / *graficzki*), при явных признаках дизайна в описании (`Photoshop`, `Illustrator`, `Figma`, `InDesign`, `DTP`, `projektowanie graficzne`) либо при общем названии `Junior Designer` / `Designer`, если в описании есть `banery`, `social media`, `materiały marketingowe`, `plakaty`, `identyfikacja wizualna` или `Canva` (исключения `UX/UI`, `product`, `wnętrz` и т.п. всегда главнее);
-   - чужие города без полной удалёнки (офис и гибрид допускаются только во Вроцлаве и в радиусе 26 км); если указано просто «Polska» или локация пуста, а формат не написан — вакансия не отбрасывается, а передаётся в Gemini и показывается в карточке с пометкой **«формат уточнить»**;
-   - нерелевантные роли (`UX/UI`, `product designer`, `web developer`, архитектура, интерьеры, `CAD`), уровни `senior`/`lead`/`art director` и требования более 2 лет опыта;
-   - если уровень не указан или просят до 2 лет опыта — вакансия остаётся с пометкой **«можно попробовать»**;
-   - одинаковые вакансии склеиваются по `компания + должность + город` (а если хотя бы у одной место удалённое, «Polska»/«Poland» или список стран — склеиваются по `компания + должность` даже при разных городах); бот оставляет прямую ссылку на сайт компании, а зарплату, договор и дату подтягивает из той копии, где они есть.
+- **Searches wider than one site.** Job search engines and the career pages of companies themselves.
+- **Shows fresh offers.** Offers older than 45 days are dropped, and links are checked before sending.
+- **Compares jobs with you.** Each card has a score and an honest list of gaps.
+- **Doesn't repeat itself.** It remembers the jobs it has already sent you.
+- **Speaks your language.** English, Polish, Ukrainian or Russian, whatever language the offer is in.
 
-5. **Оценка через ИИ (Gemini)**
-   Оставшиеся новые вакансии уходят в Gemini пачками по **10 штук** (таймаут одного запроса 180 с, `max_output_tokens=32000`; суммарно не более **18 обращений** за запуск и не более **12** на одну модель). В `config.json` задана цепочка запасных моделей по порядку: `gemini-3.8-flash` → `gemini-3.6-flash` → `gemini-3.5-flash-lite` (переменная `GEMINI_MODEL` задаёт первую).
-   - На каждую модель делается до 3 попыток на пачку с паузами 20 и 60 секунд (повторяются 5xx, минутный 429, обрывы связи и таймауты `httpx2.TransportError`), после чего бот переключается на следующую модель и все оставшиеся пачки шлёт уже ей.
-   - При дневном лимите (429) или ошибке 404 переключение на следующую модель происходит мгновенно.
-   - Если ответ пришёл обрезанным или с битым JSON, бот не повторяет тот же запрос, а делит пачку пополам.
-   - ИИ строго сравнивает **каждое** требование вакансии с профилем кандидата из `config.json`, переводит должность, пишет суть работы одним предложением, выписывает до 4 требований, перечисляет конкретные пробелы (программы, рекламные кабинеты Meta/TikTok Ads, опыт в компании, уровень языка) и ставит оценку (`9–10` только без пробелов, `7–8` при 1–2 некритичных, `6` и ниже при серьёзных). Уровень языка указывается только как `A1–C2`, «свободный» или «родной» (иначе `null`). Выдумывать зарплату или языки запрещено. Текст самой вакансии передаётся как данные, поэтому скрытые «инструкции для ИИ» внутри объявления игнорируются. Дальше проходят вакансии с оценкой **6 и выше**.
+## Start in 6 steps
 
-6. **Контрольная проверка ссылок, доставка в Telegram и запись в память**
-   - Перед самой отправкой бот ещё раз открывает каждую ссылку (таймаут 10 с, `robots.txt`, по очереди на домен, не более 50 проверок): если вернулся `404`/`410` или фраза закрытия (включая *«nie jest już dostępna»*, *«ogłoszenie wygasło»*, *«no longer available»*, *«job has expired»*, *«this job is closed»*, *«position has been filled»*), вакансия убирается и записывается в `data/seen.json`; при `403`, таймауте или запрете `robots.txt` отправляется как обычно.
-   - Лучшие вакансии (до **25 карточек**) приходят отдельными аккуратными сообщениями с кнопкой **«Открыть вакансию»**. Длинные списки стран сокращаются (*«Удалённо: Польша + ещё N стран»* или первые 3 и *«и ещё N»*); если названия компании нет, для сайта компании показывается её домен (например `besta.wroc.pl`), для агрегатора — *«не указана»*; строка *«Чего не хватает»* показывается всегда при наличии пробелов; язык без уровня выводится как *«польский — требуется»*.
-   - Вакансии без известной даты (не больше 5 за запуск) идут без отдельного лишнего сообщения-заголовка: первая карточка этого блока начинается со строки **«📅 Дата неизвестна — проверь, свежая ли»**.
-   - Если подходящих вакансий оказалось больше 25, остальные не откладываются на следующую неделю, а приходят сразу **одним компактным списком** (должность, компания, ссылка).
-   - Если **все модели Gemini недоступны**, бот не молчит: присылает сообщение **«Gemini недоступен, вакансии без оценки»** и список до **30 вакансий** (должность, компания, город, ссылка), не записывая их в `data/seen.json` и не обновляя `data/last_run.txt`, чтобы в следующий запуск они пришли с оценкой. Если Gemini успел оценить только часть, бот присылает карточки оценённых и дописывает, сколько вакансий отложено.
-   - Если новых подходящих вакансий нет — приходит одно короткое сообщение (и список источников, если какие-то из них сбоили).
-   - В файл памяти `data/seen.json` записываются **только обезличенные SHA-256 хеши и даты** (без названий компаний и должностей) — и только для вакансий, успешно отправленных в Telegram или отклонённых Gemini (отсеянное бесплатным кодом в `seen.json` не пишется). Если Gemini или Telegram упадёт, неотправленные вакансии не потеряются и придут при следующем запуске.
+No coding: everything happens in the browser. You need a GitHub account and Telegram.
 
-### Зачем нужен каждый файл
+**1. Make your own copy.** Press [Use this template](https://github.com/whoismoonchek/design-jobs-radar/generate), give the copy any name and choose **Private** if you don't want others to see your settings.
 
-| Файл | Зачем нужен |
-| :--- | :--- |
-| `main.py` | Главный «дирижёр»: проверяет 48-часовую паузу, запускает все этапы по очереди и сохраняет память. |
-| `config.json` | Все настройки в одном месте: география (Вроцлав + 26 км), целевые должности, исключения, профиль навыков, лимиты и поисковые запросы. |
-| `models.py` | Общие карточки данных (`Vacancy`, `EvaluationResult`) и защита логов от случайной утечки ключей. |
-| `sources/jooble.py` | Забирает вакансии с польского Jooble (`pl.jooble.org`) и помечает дату как дату обновления (`updated`). |
-| `sources/adzuna.py` | Забирает свежие вакансии по Польше (`pl`) из Adzuna, отсортированные по дате (до 45 дней). |
-| `sources/tavily.py` | Ищет через Tavily прямые страницы карьеры польских компаний (исключая LinkedIn, Pracuj.pl, Indeed, Facebook, Jooble и Adzuna). |
-| `sources/__init__.py` | Общие мелочи для источников: декодирование сущностей и очистка HTML-сниппетов, разбор дат и проверка доменов. |
-| `page_parser.py` | Открывает сайты по кругу (60/40 волнами с передачей остатка, <=3/домен, <=20 на досках вакансий), определяет кодировку HTML, проверяет `robots.txt`, читает `JSON-LD JobPosting` и текст через `trafilatura`. |
-| `filters.py` | Быстрый отбор кодом: свежесть (45 дней), закрытые объявления, защита от «графика работы», Вроцлав + 26 км / удалёнка / «формат уточнить», отсев UX/UI/CAD/senior/>2 лет опыта, «можно попробовать» и склейка дублей. |
-| `ai.py` | Общается с цепочкой моделей Gemini (`gemini-3.8-flash` → `3.6-flash` → `3.5-flash-lite`, таймаут 180 с, `max_output_tokens=32000`): пачки по 10 вакансий, повторы при 5xx/`httpx2.TransportError`, деление пополам при битом JSON и лимиты 18 всего / 12 на модель. |
-| `telegram.py` | Собирает HTML-карточки (с экранированием и лимитом 4096 символов), кнопки, блок «Дата неизвестна», список остальных, запасной список до 30 вакансий без оценки и учитывает паузы `429 retry_after`. |
-| `storage.py` | Хранит хеши просмотренных вакансий в `data/seen.json` и время последнего запуска в `data/last_run.txt`. |
-| `data/seen.json` | Обезличенная память бота (только хеши и даты первого обнаружения; создаётся автоматически при запуске). |
-| `data/last_run.txt` | Дата и время последнего успешного запуска для 48-часовой защиты от дублей. |
-| `.github/workflows/jobs_radar.yml` | Сценарий автоматического запуска в облаке GitHub Actions и коммита папки `data/`. |
-| `tests/` | Офлайн-тесты без обращений к внешним API: проверяют даты, 403, закрытые вакансии, дубли, город/удалёнку, UX/UI, HTML-экранирование, Gemini и лимиты. |
-| `requirements.txt` | Точные закреплённые версии библиотек Python 3.11. |
-| `.env.example` | Шаблон файла с переменными окружения для локального запуска. |
-| `.gitignore` | Не даёт секретному `.env` и временным файлам попасть в Git. |
+**2. Create your Telegram bot.** Open [@BotFather](https://t.me/BotFather), send `/newbot` and answer the questions. You get a long **token**. Then open your new bot and press **Start**, otherwise it can't write to you.
 
-### Зачем нужен каждый сервис
+**3. Find your chat number.** Send your bot any message, then open this address in the browser with your token in place of `TOKEN`:
 
-- **Jooble** — крупный агрегатор вакансий в Польше (`pl.jooble.org`); умеет искать в радиусе 26 км от Вроцлава.
-- **Adzuna** — второй независимый агрегатор с поддержкой Польши (`pl`), сортировкой по дате и фильтром до 45 дней.
-- **Tavily** — поисковый API, который помогает находить прямые страницы карьеры на сайтах компаний, которых нет на агрегаторах.
-- **Google Gemini (`gemini-3.8-flash`)** — читает тексты на польском и английском, переводит и оценивает, насколько вакансия подходит именно под твой набор навыков.
-- **Telegram Bot API** — присылает готовые карточки и ссылки прямо в твой чат.
-- **GitHub Actions** — бесплатный «облачный компьютер», на котором запускается Python-скрипт и автоматически сохраняется память `data/`.
-- **cron-job.org** — основной внешний будильник (дёргает `workflow_dispatch` GitHub Actions точно по расписанию по субботам; встроенный `cron: '41 10 * * 6'` в GitHub работает как страховка).
+`https://api.telegram.org/botTOKEN/getUpdates`
 
----
+Look for `"chat":{"id":123456789`. That number is your **chat ID**.
 
-## Расписание и смена частоты
+**4. Get two free keys.**
 
-Код **не привязан ко дню недели**:
-- Сейчас настроен еженедельный запуск по субботам (основной — `cron-job.org`, запасной — `cron: '41 10 * * 6'` в GitHub Actions) и защита от повторного запуска на **48 часов**.
-- Если позже захочется перейти на запуск **раз в 3 дня**, достаточно поменять расписание в `cron-job.org` (и запасной cron в `.github/workflows/jobs_radar.yml`). 48-часовая защита продолжит работать корректно (при желании число часов меняется в `config.json` → `limits.min_hours_between_runs`).
+- **Gemini** at [aistudio.google.com/apikey](https://aistudio.google.com/apikey): the AI that reads job offers and compares them with you.
+- **Tavily** at [app.tavily.com](https://app.tavily.com): searches for jobs on company websites. The free plan is enough for weekly runs.
 
-## Настройка и запуск
+**5. Add the keys to your copy.** Go to **Settings → Secrets and variables → Actions → New repository secret** and add:
 
-### Секреты GitHub Actions
+| Name | Value |
+|---|---|
+| `TELEGRAM_BOT_TOKEN` | the token from step 2 |
+| `TELEGRAM_CHAT_ID` | the number from step 3 |
+| `GEMINI_API_KEY` | the Gemini key from step 4 |
+| `TAVILY_API_KEY` | the Tavily key from step 4 |
 
-Добавь в **Settings → Secrets and variables → Actions → Secrets**:
-- `GEMINI_API_KEY` — ключ Google Gemini API *(обязательно)*
-- `TELEGRAM_BOT_TOKEN` — токен бота от `@BotFather` *(обязательно)*
-- `TELEGRAM_CHAT_ID` — ID чата для получения карточек *(обязательно)*
-- `JOOBLE_API_KEY` — ключ Jooble для `pl.jooble.org` *(опционально; без него источник пропускается)*
-- `ADZUNA_APP_ID` и `ADZUNA_APP_KEY` — ключи Adzuna *(опционально)*
-- `TAVILY_API_KEY` — ключ Tavily *(опционально)*
-- `GIT_AUTHOR_NAME` и `GIT_AUTHOR_EMAIL` — автор коммитов папки `data/` *(опционально; по умолчанию `github-actions[bot]`)*
+Keep keys only here. Never paste them into files or chats.
 
-При необходимости модель Gemini можно переопределить через переменную репозитория **Variables → `GEMINI_MODEL`** (по умолчанию `gemini-3.8-flash`).
+**6. Tell the bot about yourself.** Open `settings.json` in your copy, press the pencil ✏️, replace everything with this example, change it to fit you and press **Commit changes**:
 
-### Локальная проверка и офлайн-тесты
+```json
+{
+  "language": "en",
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+  "city": "Warszawa",
+  "radius_km": 25,
+  "nearby_towns": ["Pruszków", "Piaseczno"],
 
-# Проверка синтаксиса и запуск всех офлайн-тестов (без траты лимитов API)
-python -m unittest discover -s tests -v
+  "max_experience_years": 2,
+
+  "skills": ["Photoshop", "Illustrator", "social media graphics"],
+  "skills_i_dont_have": ["InDesign"],
+  "experience": "1 year of freelance",
+  "my_languages": { "polish": "B2", "english": "B1" }
+}
 ```
 
-> Публичные логи GitHub Actions выводят только агрегированные счётчики по источникам, моделям и причинам отсева — без ключей, URL с ключами и названий вакансий (логгеры `trafilatura`, `httpx2` и `google_genai` переведены на уровень `ERROR`).
+### Check and run
+
+1. Open **Actions → Check my setup → Run workflow**. You get a hello message in Telegram, and the run page shows what works and what to fix.
+2. Open **Actions → Design Jobs Radar → Run workflow** for the first real run. After that it runs by itself every Saturday.
+
+### Add job sites
+
+Tavily finds jobs on company websites and is enough to start. These two search engines add offers from job sites. Add their keys the same way as in step 5.
+
+| Source | Secret name | Where to get the key |
+|---|---|---|
+| Adzuna | `ADZUNA_APP_ID` and `ADZUNA_APP_KEY` | [developer.adzuna.com](https://developer.adzuna.com) |
+| Jooble | `JOOBLE_API_KEY` | [pl.jooble.org/api/about](https://pl.jooble.org/api/about), use this Polish page: keys differ by country |
+
+## Make it yours
+
+Everything personal is in `settings.json`:
+
+| Setting | What it means |
+|---|---|
+| `language` | Language of the messages: `en`, `pl`, `uk` or `ru` |
+| `city` | Your city in Poland. Here you get office, hybrid and remote jobs, from the rest of Poland only remote ones |
+| `radius_km` | How far from the city you're ready to travel |
+| `nearby_towns` | Towns around you to include. Some offers give only a town name, and this list helps not to miss them |
+| `max_experience_years` | Offers asking for more years than this are skipped |
+| `skills`, `skills_i_dont_have`, `experience`, `my_languages` | What each job is compared with. Write in any language |
+
+Search phrases, limits and site lists are in `config.json`. You can leave it alone.
+
+## If something goes wrong
+
+**Nothing came to Telegram**
+
+Run **Check my setup**. It names the exact key that needs fixing.
+
+**The run is red ❌**
+
+Open it and read the last lines. One common reason is the daily Gemini limit: try again tomorrow.
+
+**The bot starts later than planned**
+
+GitHub can delay scheduled runs when it's busy. For an exact time see [Schedule](docs/HOW_IT_WORKS.md#schedule).
+
+**Too few jobs**
+
+Add the job sites from the table above, a bigger `radius_km` or more `nearby_towns`. Quiet weeks also happen.
+
+**Can I use it outside Poland or for UX jobs?**
+
+Not yet. The search and filters are built for graphic design jobs in Poland.
+
+Curious what happens inside? Read [How it works](docs/HOW_IT_WORKS.md).
+
+## Part of Design Radar
+
+[Design Radar](https://github.com/whoismoonchek/design-radar) is a small family of Telegram bots for designers. They are set up the same way, so after one you already know the others.
+
+Next one to try: [Design Trends Radar](https://github.com/whoismoonchek/design-trends-radar). It sums up the design week and helps you talk about it at an interview. You can use the same Telegram bot for both. Make a separate Gemini key in a new Google AI Studio project, so they don't share one daily limit.
+
+## License
+
+[MIT](LICENSE): use it, change it, share it.
