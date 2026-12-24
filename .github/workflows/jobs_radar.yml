@@ -1,15 +1,15 @@
-# GitHub Actions workflow для еженедельного запуска design-jobs-radar и сохранения папки data/.
-# Основной запуск идёт через cron-job.org (workflow_dispatch), запасной cron срабатывает по субботам в 10:41 UTC.
+# Finds jobs once a week and saves the bot's memory (data/).
 name: Design Jobs Radar
 
 on:
   schedule:
-    # Запасное расписание (основной запуск настроен через cron-job.org -> workflow_dispatch)
+    # Saturdays, 10:41 UTC. GitHub may start it later than planned.
+    # For an exact time, call workflow_dispatch from cron-job.org (see docs/HOW_IT_WORKS.md).
     - cron: '41 10 * * 6'
   workflow_dispatch:
     inputs:
       force:
-        description: 'Запустить принудительно, даже если с прошлого запуска прошло меньше 48 часов'
+        description: 'Run even if the last run was less than 48 hours ago'
         type: boolean
         required: false
         default: false
