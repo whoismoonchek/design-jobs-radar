@@ -1,0 +1,30 @@
+{
+  "language": "ru",
+
+  "city": "Wrocław",
+  "radius_km": 26,
+  "nearby_towns": [],
+
+  "max_experience_years": 2,
+
+  "skills": [
+    "Photoshop",
+    "Figma",
+    "Blender (учится)",
+    "Illustrator (базово)",
+    "генеративный ИИ",
+    "превью YouTube",
+    "баннеры",
+    "плакаты",
+    "графика для соцсетей"
+  ],
+  "skills_i_dont_have": [
+    "InDesign"
+  ],
+  "experience": "3 года фриланса, без опыта работы в компании",
+  "my_languages": {
+    "polish": "B1",
+    "english": "A2",
+    "ukrainian": "родной"
+  }
+}

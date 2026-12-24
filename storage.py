@@ -251,3 +251,24 @@ def record_last_run(
     ts = (published_at or datetime.now(timezone.utc)).isoformat(timespec="seconds")
     path.write_text(ts + "\n", encoding="utf-8")
     return ts
+
+
+def forget_previous_owner(repository: str, data_dir: Path = DATA_DIR) -> bool:
+    """Очищает память, если проект скопировали в другой репозиторий.
+
+    В data/owner.txt записано, чья это память. Без этой проверки новый пользователь получил бы чужой список
+    просмотренных вакансий и не увидел бы их. Возвращает True, если память была очищена.
+    """
+    repo = (repository or "").strip()
+    if not repo:
+        return False
+    owner_path = data_dir / "owner.txt"
+    previous = owner_path.read_text(encoding="utf-8").strip() if owner_path.exists() else ""
+    if previous.lower() == repo.lower():
+        return False
+    if previous:
+        save_seen({}, data_dir / DEFAULT_SEEN_PATH.name)
+        (data_dir / DEFAULT_LAST_RUN_PATH.name).unlink(missing_ok=True)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    owner_path.write_text(repo + "\n", encoding="utf-8")
+    return bool(previous)

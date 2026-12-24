@@ -13,6 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
 
+from i18n import t
 from models import Vacancy, clean_whitespace
 from page_parser import has_closed_vacancy_text
 from sources import host_matches_excluded
@@ -403,14 +404,14 @@ def check_freshness(
 
 
 def is_in_wroclaw_area(vacancy: Vacancy, config: dict[str, Any]) -> bool:
-    """Проверяет, находится ли вакансия во Вроцлаве или в радиусе 26 км от него."""
+    """Проверяет, находится ли вакансия в выбранном городе (settings.json → city) или рядом с ним."""
     geo = config.get("geography") or {}
     radius_km = float(geo.get("target_radius_km") or 26)
     coords = geo.get("target_coords") or {}
-    target_lat = float(coords.get("lat") or 51.1079)
-    target_lon = float(coords.get("lon") or 17.0385)
 
-    if vacancy.latitude is not None and vacancy.longitude is not None:
+    # Координаты есть не для каждого города: тогда проверяем только по названию.
+    if coords and vacancy.latitude is not None and vacancy.longitude is not None:
+        target_lat, target_lon = float(coords["lat"]), float(coords["lon"])
         if haversine_km(vacancy.latitude, vacancy.longitude, target_lat, target_lon) <= radius_km:
             return True
 
@@ -789,24 +790,30 @@ def _is_wroclaw_copy(vacancy: Vacancy, config: dict[str, Any] | None = None) -> 
     return False
 
 
+def _target_city(config: dict[str, Any] | None) -> str:
+    """Название выбранного города для карточки."""
+    return str(((config or {}).get("geography") or {}).get("target_city") or "Wrocław")
+
+
 def _pick_preferred_wroclaw_location(
     winner: Vacancy,
     winner_was_wroclaw: bool,
     winner_orig_location: str,
     wroclaw_copies: list[Vacancy],
+    city: str = "Wrocław",
 ) -> str:
     """Выбирает лучшее отображаемое место среди копий из Вроцлава (+26 км)."""
     if winner_was_wroclaw and winner_orig_location:
         return winner_orig_location
     for vac in wroclaw_copies:
         loc = clean_whitespace(vac.location)
-        if loc and normalize_text(loc) == "wroclaw":
+        if loc and normalize_text(loc) == normalize_text(city):
             return loc
     for vac in wroclaw_copies:
         loc = clean_whitespace(vac.location)
         if loc:
             return loc
-    return "Wrocław"
+    return city
 
 
 def _merge_missing_fields(winner: Vacancy, other: Vacancy) -> None:
@@ -841,6 +848,7 @@ def _merge_cluster(
     """Объединяет группу дублей: оставляет сайт компании, переносит зарплату/договор/дату
     и выбирает место, по которому вакансия прошла (предпочитая Вроцлав; при Вроцлав + удалённо -> 'Wrocław · удалённо').
     """
+    city = _target_city(config)
     any_closed = any(v.is_closed or v.page_status == "closed" for v in cluster)
     source_hashes = {v.seen_hash for v in cluster if v.seen_hash}
 
@@ -865,12 +873,12 @@ def _merge_cluster(
     # - Вроцлав (без подтверждённой удалёнки) -> Вроцлав (сбрасываем "формат уточнить")
     # - Только подтверждённая удалёнка -> сохраняем remote и непустое место
     if wroclaw_copies and non_wroclaw_remote_copies:
-        winner.location = "Wrocław · удалённо"
+        winner.location = f"{city} · {t('remote')}"
         winner.work_format = "remote"
         winner.format_check_note = False
     elif wroclaw_copies:
         if remote_copies and non_remote_wroclaw_copies:
-            winner.location = "Wrocław · удалённо"
+            winner.location = f"{city} · {t('remote')}"
             winner.work_format = "remote"
         else:
             winner.location = _pick_preferred_wroclaw_location(
@@ -878,6 +886,7 @@ def _merge_cluster(
                 winner_was_wroclaw=winner_was_wroclaw,
                 winner_orig_location=winner_orig_location,
                 wroclaw_copies=wroclaw_copies,
+                city=city,
             )
             if orig_formats[id(winner)] == "unknown":
                 for v in wroclaw_copies:

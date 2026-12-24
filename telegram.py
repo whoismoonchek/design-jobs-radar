@@ -1,4 +1,4 @@
-"""Отправка вакансий в Telegram на русском языке с HTML-экранированием, кнопками и обработкой 429 retry_after.
+"""Отправка вакансий в Telegram на выбранном языке (тексты в i18n.py) с HTML-экранированием, кнопками и обработкой 429 retry_after.
 Отправляет до 25 карточек (лучшие первыми), отдельный блок «Дата неизвестна» (до 5) и компактный список остальных.
 """
 
@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 
 import requests
 
+from i18n import all_variants, t
 from models import Vacancy, clean_whitespace, sanitize_log_text
 
 logger = logging.getLogger("design_jobs_radar")
@@ -25,14 +26,18 @@ DEFAULT_MAX_CARDS = 25
 DEFAULT_MAX_UNRATED_ITEMS = 30
 DEFAULT_MAX_UNKNOWN_DATE = 5
 DEFAULT_BETWEEN_MESSAGES_DELAY = 0.35
-UNKNOWN_DATE_CARD_HEADER = "📅 Дата неизвестна — проверь, свежая ли"
 
-_WORK_FORMAT_RU = {
-    "office": "офис",
-    "hybrid": "гибрид",
-    "remote": "удалённо",
-    "unknown": "формат не указан",
-}
+_WORK_FORMAT_KEYS = ("office", "hybrid", "remote")
+
+
+def _localize_work_format(value: str | None) -> str:
+    """Переводит формат работы ('remote', 'удалённо'…) на выбранный язык; незнакомый текст не трогает."""
+    raw = clean_whitespace(value)
+    lower = raw.lower().replace("удаленно", "удалённо")
+    for key in _WORK_FORMAT_KEYS:
+        if lower == key or lower in all_variants(key):
+            return t(key)
+    return raw if raw and lower != "unknown" else t("format_unknown")
 
 
 @dataclass
@@ -88,16 +93,16 @@ def _truncate_plain(text: str, max_chars: int) -> str:
 
 def _format_date_line(vacancy: Vacancy) -> str:
     if vacancy.date_status == "published" and vacancy.date_iso:
-        return f"опубликовано {vacancy.date_iso}"
+        return t("published", date=vacancy.date_iso)
     if vacancy.date_status == "updated" and vacancy.date_iso:
-        return f"обновлено {vacancy.date_iso}"
-    return "дата неизвестна"
+        return t("updated", date=vacancy.date_iso)
+    return t("date_unknown")
 
 
 _POLAND_PART_RE = re.compile(r"\b(poland|polska)\b", re.I)
 _CEFR_CARD_RE = re.compile(r"\b([ABC][12](?:\s*[/\-–]\s*[ABC][12])?)\b", re.I)
-_POLISH_REQUIRED_RE = re.compile(r"\b(польск\w*|polski\w*|polish)\b", re.I)
-_ENGLISH_REQUIRED_RE = re.compile(r"\b(английск\w*|angielsk\w*|english)\b", re.I)
+_POLISH_REQUIRED_RE = re.compile(r"\b(польск\w*|польськ\w*|polski\w*|polish)\b", re.I)
+_ENGLISH_REQUIRED_RE = re.compile(r"\b(английск\w*|англійськ\w*|angielsk\w*|english)\b", re.I)
 
 
 def _format_language_part(label: str, raw_level: str | None, required_in_text: bool) -> str | None:
@@ -110,14 +115,14 @@ def _format_language_part(label: str, raw_level: str | None, required_in_text: b
             return f"{label} — {cefr_norm}"
         lower = cleaned.lower()
         if any(w in lower for w in ("свободн", "fluent", "biegł", "biegl")):
-            return f"{label} — свободный"
+            return f"{label} — {t('fluent')}"
         if any(w in lower for w in ("родн", "native", "ojczyst")):
-            return f"{label} — родной"
+            return f"{label} — {t('native')}"
         if lower not in ("null", "none", "н/д", "не указан", "не указано"):
             # Любой текст без конкретного уровня (напр. "Polski", "wymagany") -> "требуется", без повтора названия языка.
-            return f"{label} — требуется"
+            return f"{label} — {t('required')}"
     if required_in_text:
-        return f"{label} — требуется"
+        return f"{label} — {t('required')}"
     return None
 
 
@@ -125,7 +130,7 @@ def format_short_location(location: str | None) -> str:
     """Сокращает место в карточке, если в нём больше 3 частей через запятую."""
     raw = clean_whitespace(location)
     if not raw:
-        return "Польша"
+        return t("poland")
 
     parts: list[str] = []
     seen_lower: set[str] = set()
@@ -137,34 +142,36 @@ def format_short_location(location: str | None) -> str:
             parts.append(cleaned)
 
     if len(parts) <= 3:
-        return ", ".join(parts) if parts else "Польша"
+        return ", ".join(parts) if parts else t("poland")
 
     has_poland = any(_POLAND_PART_RE.search(p) for p in parts)
     if has_poland:
         other_count = len(parts) - 1
-        return f"Удалённо: Польша + ещё {other_count} стран"
+        return t("remote_countries", n=other_count)
 
     rest_count = len(parts) - 3
-    return f"{', '.join(parts[:3])} и ещё {rest_count}"
+    return f"{', '.join(parts[:3])} {t('and_more', n=rest_count)}"
 
 
 def _format_location_and_format(vacancy: Vacancy) -> str:
     ev = vacancy.evaluation
     city = format_short_location(vacancy.location)
-    city_has_remote = city.startswith("Удалённо:") or "удалённо" in city.lower() or "удаленно" in city.lower()
+    city_lower = city.lower().replace("удаленно", "удалённо")
+    city_has_remote = any(word in city_lower for word in all_variants("remote"))
+    remote = t("remote")
+    check_format = t("check_format")
     if ev and ev.work_format:
-        fmt = clean_whitespace(ev.work_format)
-        if city_has_remote and fmt.lower() in ("удалённо", "удаленно", "remote"):
-            return f"{city} (формат уточнить)" if vacancy.format_check_note else city
+        fmt = _localize_work_format(ev.work_format)
+        if city_has_remote and fmt == remote:
+            return f"{city} ({check_format})" if vacancy.format_check_note else city
         if vacancy.format_check_note:
-            return f"{city} · {fmt} (формат уточнить)"
+            return f"{city} · {fmt} ({check_format})"
         return f"{city} · {fmt}"
     if vacancy.format_check_note:
-        return f"{city} · формат уточнить"
+        return f"{city} · {check_format}"
     if city_has_remote and vacancy.work_format == "remote":
         return city
-    fmt = _WORK_FORMAT_RU.get(vacancy.work_format, "формат не указан")
-    return f"{city} · {fmt}"
+    return f"{city} · {_localize_work_format(vacancy.work_format)}"
 
 
 def format_company_display(vacancy: Vacancy) -> str:
@@ -178,7 +185,7 @@ def format_company_display(vacancy: Vacancy) -> str:
         domain = (urlparse(vacancy.url).netloc or "").lower().split(":", 1)[0].removeprefix("www.")
         if domain:
             return domain
-    return "не указана"
+    return t("company_unknown")
 
 
 def _build_card_html(
@@ -203,24 +210,24 @@ def _build_card_html(
         lines.append(f"<b>{escape_html(header_line)}</b>\n")
     lines.append(title_line)
     if vacancy.try_note:
-        lines.append("💡 <i>можно попробовать</i>")
+        lines.append(f"💡 <i>{t('try_note')}</i>")
     if vacancy.format_check_note:
-        lines.append("🔎 <i>формат уточнить</i>")
+        lines.append(f"🔎 <i>{t('check_format')}</i>")
 
     company = _truncate_plain(format_company_display(vacancy), max_company_chars)
     loc_fmt = _truncate_plain(_format_location_and_format(vacancy), 180)
-    salary = (ev.salary if ev and ev.salary else vacancy.salary) or "не указана"
-    contract = (ev.contract_type if ev and ev.contract_type else vacancy.contract_type) or "не указан"
+    salary = (ev.salary if ev and ev.salary else vacancy.salary) or t("salary_unknown")
+    contract = (ev.contract_type if ev and ev.contract_type else vacancy.contract_type) or t("contract_unknown")
     date_label = _format_date_line(vacancy)
 
-    lines.append(f"🏢 <b>Компания:</b> {escape_html(company)}")
-    lines.append(f"📍 <b>Город и формат:</b> {escape_html(loc_fmt)}")
-    lines.append(f"💰 <b>Зарплата:</b> {escape_html(_truncate_plain(salary, 140))}")
-    lines.append(f"📄 <b>Договор:</b> {escape_html(_truncate_plain(contract, 140))}")
-    lines.append(f"📅 <b>Дата:</b> {escape_html(date_label)}")
+    lines.append(f"🏢 <b>{t('company')}:</b> {escape_html(company)}")
+    lines.append(f"📍 <b>{t('city_format')}:</b> {escape_html(loc_fmt)}")
+    lines.append(f"💰 <b>{t('salary')}:</b> {escape_html(_truncate_plain(salary, 140))}")
+    lines.append(f"📄 <b>{t('contract')}:</b> {escape_html(_truncate_plain(contract, 140))}")
+    lines.append(f"📅 <b>{t('date')}:</b> {escape_html(date_label)}")
 
     if ev and ev.summary_ru:
-        lines.append(f"\n📝 <b>Суть:</b> {escape_html(_truncate_plain(ev.summary_ru, max_summary_chars))}")
+        lines.append(f"\n📝 <b>{t('summary')}:</b> {escape_html(_truncate_plain(ev.summary_ru, max_summary_chars))}")
 
     if ev and ev.requirements:
         req_lines = [
@@ -229,18 +236,18 @@ def _build_card_html(
             if clean_whitespace(item)
         ]
         if req_lines:
-            lines.append("\n✅ <b>Требования:</b>\n" + "\n".join(req_lines))
+            lines.append(f"\n✅ <b>{t('requirements')}:</b>\n" + "\n".join(req_lines))
 
     lang_parts: list[str] = []
     if ev:
         req_and_missing_text = " ".join((ev.requirements or []) + (ev.missing_for_candidate or []))
         pl_part = _format_language_part(
-            "польский",
+            t("polish"),
             ev.polish_level,
             required_in_text=bool(_POLISH_REQUIRED_RE.search(req_and_missing_text)),
         )
         en_part = _format_language_part(
-            "английский",
+            t("english"),
             ev.english_level,
             required_in_text=bool(_ENGLISH_REQUIRED_RE.search(req_and_missing_text)),
         )
@@ -249,7 +256,7 @@ def _build_card_html(
         if en_part:
             lang_parts.append(en_part)
     if lang_parts:
-        lines.append(f"🌐 <b>Языки:</b> {escape_html(', '.join(lang_parts))}")
+        lines.append(f"🌐 <b>{t('languages')}:</b> {escape_html(', '.join(lang_parts))}")
 
     if ev and ev.missing_for_candidate:
         missing_clean = [
@@ -258,10 +265,10 @@ def _build_card_html(
             if clean_whitespace(item)
         ]
         if missing_clean:
-            lines.append(f"⚠️ <b>Чего не хватает:</b> {escape_html('; '.join(missing_clean))}")
+            lines.append(f"⚠️ <b>{t('missing')}:</b> {escape_html('; '.join(missing_clean))}")
 
     score = ev.score if ev else 0
-    lines.append(f"\n⭐ <b>Оценка:</b> {score}/10")
+    lines.append(f"\n⭐ <b>{t('score')}:</b> {score}/10")
 
     return "\n".join(lines)
 
@@ -304,7 +311,7 @@ def format_vacancy_card(
     if ev and ev.missing_for_candidate:
         miss_items = [_truncate_plain(m, 50) for m in ev.missing_for_candidate if clean_whitespace(m)]
         if miss_items:
-            minimal_lines.append(f"⚠️ <b>Чего не хватает:</b> {escape_html('; '.join(miss_items[:3]))}")
+            minimal_lines.append(f"⚠️ <b>{t('missing')}:</b> {escape_html('; '.join(miss_items[:3]))}")
     minimal_lines.append(f"⭐ {score}/10")
     minimal = "\n".join(minimal_lines)
     if len(minimal) <= max_len:
@@ -318,7 +325,7 @@ def build_open_button_markup(url: str) -> dict[str, Any] | None:
         return None
     return {
         "inline_keyboard": [
-            [{"text": "Открыть вакансию", "url": url.strip()}]
+            [{"text": t("open_button"), "url": url.strip()}]
         ]
     }
 
@@ -369,7 +376,7 @@ def format_overflow_list_chunks(
         return []
 
     entries: list[tuple[str, Vacancy | None]] = [
-        (f"📋 <b>Остальные подходящие вакансии ({total})</b>", None),
+        (f"📋 <b>{t('rest_list', n=total)}</b>", None),
     ]
 
     def _format_row(vac: Vacancy) -> str:
@@ -385,7 +392,7 @@ def format_overflow_list_chunks(
         entries.append((_format_row(vac), vac))
 
     if unknown_overflow:
-        entries.append((f"\n<b>{escape_html(UNKNOWN_DATE_CARD_HEADER)}</b>", None))
+        entries.append((f"\n<b>{escape_html(t('date_unknown_header'))}</b>", None))
         for vac in unknown_overflow:
             entries.append((_format_row(vac), vac))
 
@@ -419,15 +426,12 @@ def format_empty_message(
 ) -> str:
     """Форматирует короткое сообщение, когда новых подходящих вакансий нет."""
     if deferred_count > 0:
-        text = (
-            "📭 Среди оценённых вакансий подходящих не найдено.\n"
-            f"⏳ Gemini оценил только часть: отложено до следующего запуска — <b>{deferred_count}</b>."
-        )
+        text = f"{t('empty_partial')}\n{t('deferred_short', n=deferred_count)}"
     else:
-        text = "📭 Новых подходящих вакансий графического дизайнера не найдено."
+        text = t("empty")
     if failed_sources:
         safe_sources = escape_html(", ".join(failed_sources))
-        text += f"\n⚠️ Не удалось опросить источники: <b>{safe_sources}</b>."
+        text += "\n" + t("sources_unreachable", sources=safe_sources)
     return text
 
 
@@ -438,12 +442,10 @@ def format_failed_sources_note(
     """Форматирует короткую заметку об отложенных вакансиях и/или сбойных источниках."""
     parts: list[str] = []
     if deferred_count > 0:
-        parts.append(
-            f"⏳ Gemini оценил только часть вакансий: отложено до следующего запуска — <b>{deferred_count}</b>."
-        )
+        parts.append(t("deferred", n=deferred_count))
     if failed_sources:
         safe_sources = escape_html(", ".join(failed_sources))
-        parts.append(f"⚠️ В этом запуске были ошибки в источниках: <b>{safe_sources}</b>.")
+        parts.append(t("sources_errors", sources=safe_sources))
     return "\n".join(parts)
 
 
@@ -457,9 +459,9 @@ def format_unrated_vacancies_chunks(
     shown = vacancies[:max_items]
     extra_count = max(0, len(vacancies) - len(shown))
 
-    lines: list[str] = ["⚠️ <b>Gemini недоступен, вакансии без оценки</b>"]
+    lines: list[str] = [f"⚠️ <b>{t('gemini_down')}</b>"]
     if not shown:
-        lines.append("Новых кандидатов после фильтрации не найдено.")
+        lines.append(t("no_candidates"))
     else:
         for vac in shown:
             title = escape_html(_truncate_plain(vac.title, 100))
@@ -472,10 +474,10 @@ def format_unrated_vacancies_chunks(
                 lines.append(f"• {title} — {company}, {city}")
 
     if extra_count > 0:
-        lines.append(f"\n… и ещё <b>{extra_count}</b> вакансий отложено до следующего запуска.")
+        lines.append("\n" + t("more_deferred", n=extra_count))
     if failed_sources:
         safe_sources = escape_html(", ".join(failed_sources))
-        lines.append(f"\n⚠️ Также были ошибки в источниках: <b>{safe_sources}</b>.")
+        lines.append("\n" + t("sources_also", sources=safe_sources))
 
     chunks: list[str] = []
     cur_lines: list[str] = []
@@ -687,7 +689,7 @@ def deliver_vacancies(
             _pace()
             card_html = format_vacancy_card(
                 vac,
-                header_line=UNKNOWN_DATE_CARD_HEADER if idx == 0 else None,
+                header_line=t("date_unknown_header") if idx == 0 else None,
             )
             markup = build_open_button_markup(vac.url)
             send_telegram_message(

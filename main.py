@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 import os
 import sys
@@ -17,8 +16,10 @@ from dotenv import load_dotenv
 
 from ai import DEFAULT_GEMINI_MODEL, evaluate_vacancies
 from filters import filter_vacancies
+from i18n import set_language, t
 from models import Vacancy
 from page_parser import crawl_company_pages, verify_vacancies_before_send
+from settings import SettingsError, load_config
 from sources.adzuna import fetch_adzuna_vacancies
 from sources.jooble import fetch_jooble_vacancies
 from sources.tavily import fetch_tavily_candidates
@@ -26,6 +27,7 @@ from storage import (
     DEFAULT_LAST_RUN_PATH,
     DEFAULT_MIN_HOURS_BETWEEN_RUNS,
     DEFAULT_SEEN_PATH,
+    forget_previous_owner,
     get_recent_run_timestamp,
     load_seen,
     mark_seen,
@@ -51,19 +53,14 @@ logging.getLogger("urllib3").setLevel(logging.WARNING)
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Разбирает аргументы командной строки."""
     parser = argparse.ArgumentParser(
-        description="Design Jobs Radar — поиск свежих вакансий графического дизайнера в Польше",
+        description="Design Jobs Radar: fresh graphic design jobs in Poland, straight to Telegram",
     )
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Игнорировать 48-часовую защиту от повторного запуска (аналог FORCE_RUN=1).",
+        help="Run even if the last run was less than 48 hours ago (same as FORCE_RUN=1).",
     )
     return parser.parse_args(argv)
-
-
-def load_config(path: Path = CONFIG_PATH) -> dict[str, Any]:
-    """Читает конфигурацию из config.json."""
-    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _prioritize_for_ai(vacancies: list[Vacancy]) -> list[Vacancy]:
@@ -173,7 +170,7 @@ def run_pipeline(
         except Exception as exc:
             logger.warning("Company page crawler crashed unexpectedly (%s); continuing.", type(exc).__name__)
             if "Tavily" not in failed_sources:
-                failed_sources.append("Сайты компаний")
+                failed_sources.append(t("company_sites"))
 
     logger.info(
         "Collection complete: total_raw=%d, failed_sources=%d.",
@@ -286,7 +283,16 @@ def main(argv: list[str] | None = None) -> None:
         logger.error("Config file not found: %s", CONFIG_PATH.name)
         sys.exit(1)
 
-    config = load_config(CONFIG_PATH)
+    try:
+        config = load_config(CONFIG_PATH)
+    except SettingsError as exc:
+        logger.error("%s", exc)
+        sys.exit(1)
+    set_language(config.get("language"))
+
+    if forget_previous_owner(os.getenv("GITHUB_REPOSITORY", "")):
+        logger.info("This is a fresh copy of the project: starting with an empty memory.")
+
     force_run = args.force or os.getenv("FORCE_RUN", "").strip() == "1"
     exit_code = run_pipeline(config=config, force_run=force_run)
     if exit_code != 0:

@@ -26,12 +26,13 @@ from ai import (
     is_daily_quota_error,
     normalize_language_level,
 )
+from i18n import t
 from main import run_pipeline
 from models import EvaluationResult, Vacancy
+from settings import load_config
 from storage import assign_vacancy_identity, load_seen
 from telegram import (
     TELEGRAM_MAX_MESSAGE_LEN,
-    UNKNOWN_DATE_CARD_HEADER,
     build_open_button_markup,
     deliver_unrated_vacancies,
     deliver_vacancies,
@@ -49,7 +50,7 @@ CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.json"
 
 
 def _load_config() -> dict:
-    return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    return load_config(CONFIG_PATH)
 
 
 def _make_evaluated_vacancy(
@@ -595,9 +596,9 @@ class TestAIAndTelegram(unittest.TestCase):
         texts = [p["text"] for p in sess.sent_payloads]
         self.assertNotIn("📅 <b>Дата неизвестна</b>", texts)
         # Первая карточка блока без даты (индекс 2) начинается с нужной строки, а 2-я и 3-я — нет
-        self.assertTrue(texts[2].startswith(f"<b>{UNKNOWN_DATE_CARD_HEADER}</b>"))
-        self.assertNotIn(UNKNOWN_DATE_CARD_HEADER, texts[3])
-        self.assertNotIn(UNKNOWN_DATE_CARD_HEADER, texts[4])
+        self.assertTrue(texts[2].startswith(f"<b>{t('date_unknown_header')}</b>"))
+        self.assertNotIn(t("date_unknown_header"), texts[3])
+        self.assertNotIn(t("date_unknown_header"), texts[4])
         self.assertTrue(any("Adzuna" in t for t in texts))
 
     # --- Пункты 5, 6, 7, 8: 40 стран, языки без "польский — Polski", строгость Gemini, домен компании ---

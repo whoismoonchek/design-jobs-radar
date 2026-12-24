@@ -16,6 +16,7 @@ from sources import strip_html
 from sources.adzuna import fetch_adzuna_vacancies, parse_adzuna_job
 from sources.jooble import fetch_jooble_vacancies, parse_jooble_job
 from sources.tavily import fetch_tavily_candidates
+from settings import load_config
 from storage import (
     assign_vacancy_identity,
     get_recent_run_timestamp,
@@ -242,7 +243,7 @@ class TestStorageAndSources(unittest.TestCase):
         self.assertEqual(candidates[0].url, "https://firma.pl/kariera/grafik")
 
     def test_config_tavily_excludes_jooble_and_adzuna_and_strip_html_unescapes_first(self) -> None:
-        config = json.loads((Path(__file__).resolve().parent.parent / "config.json").read_text(encoding="utf-8"))
+        config = load_config()
         excl = config["sources"]["tavily"]["exclude_domains"]
         freelance = config["sources"]["freelance_domains"]
         self.assertIn("jooble.org", excl)

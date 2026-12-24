@@ -18,13 +18,14 @@ from filters import (
     filter_vacancies,
     is_text_obviously_old,
 )
+from settings import load_config
 from models import Vacancy
 
 CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.json"
 
 
 def _load_config() -> dict:
-    return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    return load_config(CONFIG_PATH)
 
 
 class TestFilters(unittest.TestCase):

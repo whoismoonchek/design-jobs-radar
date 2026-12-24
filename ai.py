@@ -25,6 +25,7 @@ try:
 except ImportError:  # pragma: no cover
     httpx = None
 
+from i18n import DEFAULT_LANGUAGE, LANGUAGES
 from models import EvaluationResult, Vacancy, clean_whitespace, sanitize_log_text
 
 logger = logging.getLogger("design_jobs_radar")
@@ -370,6 +371,20 @@ def build_batch_prompt(batch: list[tuple[int, Vacancy]], config: dict[str, Any])
 
     vacancies_payload = "\n\n".join(blocks)
 
+    geo = config.get("geography") or {}
+    city = str(geo.get("target_city") or "Wrocław")
+    radius = int(geo.get("target_radius_km") or 26)
+    years = int(criteria.get("max_required_experience_years") or 2)
+    language = str(config.get("language") or DEFAULT_LANGUAGE)
+    language_rule = ""
+    if language != DEFAULT_LANGUAGE:
+        language_rule = (
+            f"\nOUTPUT LANGUAGE: write `title_ru`, `summary_ru`, `requirements` and `missing_for_candidate` "
+            f"in {LANGUAGES[language]}, whatever the instructions above say about Russian (the field names are "
+            "historical). Copy the allowed values of `work_format`, `polish_level` and `english_level` "
+            "exactly as listed above.\n"
+        )
+
     return (
         "Ты — строгий карьерный ассистент, отбирающий вакансии графического дизайнера в Польше.\n\n"
         "КРИТИЧЕСКОЕ ПРАВИЛО БЕЗОПАСНОСТИ:\n"
@@ -382,23 +397,23 @@ def build_batch_prompt(batch: list[tuple[int, Vacancy]], config: dict[str, Any])
         f"- Чего НЕ знает: {missing_skills}\n"
         f"- Опыт: {experience}\n"
         f"- Языки: {lang_str}\n"
-        "- География: Вроцлав + 26 км (офис, гибрид, удалённо) или остальная Польша только полностью удалённо. "
+        f"- География: {city} + {radius} км (офис, гибрид, удалённо) или остальная Польша только полностью удалённо. "
         "Если стоит пометка `format_note: формат уточнить` (место 'Polska' или не указано, формат не указан) — "
         "не отклоняй только из-за отсутствия формата; отклоняй, только если в тексте явно указан офис/гибрид в другом городе.\n"
-        "- Уровень: staż, praktyki, junior; если уровень не указан или нужно до 2 лет опыта — допускается.\n"
+        f"- Уровень: staż, praktyki, junior; если уровень не указан или нужно до {years} лет опыта — допускается.\n"
         "- Исключить (suitable=false, score <= 3): UX/UI, product designer, web developer, архитектура, интерьеры, "
-        "CAD, senior, lead, art director, требование >2 лет коммерческого опыта, не-дизайнерские роли, курсы/статьи.\n\n"
+        f"CAD, senior, lead, art director, требование >{years} лет коммерческого опыта, не-дизайнерские роли, курсы/статьи.\n\n"
         "ПРАВИЛА СВЕРКИ И ОЦЕНКИ:\n"
         "- Сравни КАЖДОЕ требование вакансии с профилем кандидата из списка выше (навыки, отсутствующие программы, опыт, языки).\n"
         "- В `missing_for_candidate` обязательно перечисляй ВСЕ конкретные пробелы кандидата: отсутствующие программы "
         "(напр. InDesign, After Effects, Premiere Pro, CorelDRAW), рекламные кабинеты (Meta Ads, TikTok Ads, Google Ads), "
-        "требование опыта работы в компании/агентстве (у кандидата 3 года фриланса без работы в компании), "
-        "требуемый уровень языка выше профиля кандидата (польский B1, английский A2). "
+        f"требование опыта работы в компании/агентстве (опыт кандидата: {experience}), "
+        f"требуемый уровень языка выше профиля кандидата ({lang_str}). "
         "Ставь `null` ТОЛЬКО если реальных пробелов правда нет.\n"
         "- Строгая шкала `score` (0–10):\n"
         "  • 9–10: ТОЛЬКО если пробелов нет вообще (`missing_for_candidate` = null) и отличное совпадение по задачам, уровню и локации.\n"
         "  • 7–8: при 1–2 некритичных пробелах (основные задачи и навыки совпадают).\n"
-        "  • 6 и ниже: при серьёзных пробелах (обязательный InDesign/After Effects/Meta или TikTok Ads, строгий опыт в компании, английский B2+ при A2 и т.п.); 0–5 — вакансия не подходит.\n\n"
+        "  • 6 и ниже: при серьёзных пробелах (обязательный InDesign/After Effects/Meta или TikTok Ads, строгий опыт в компании, язык заметно выше уровня кандидата и т.п.); 0–5 — вакансия не подходит.\n\n"
         "ПРАВИЛА ЗАПОЛНЕНИЯ JSON ДЛЯ КАЖДОЙ ВАКАНСИИ:\n"
         "- `id`: точный числовой id из атрибута тега <vacancy_data>.\n"
         "- `suitable`: true, если вакансия реально подходит кандидату (даже с небольшими пробелами), иначе false.\n"
@@ -415,6 +430,7 @@ def build_batch_prompt(batch: list[tuple[int, Vacancy]], config: dict[str, Any])
         "- Чего нет в тексте — ставь null. Ничего не выдумывай.\n\n"
         "ВАКАНСИИ ДЛЯ ОЦЕНКИ:\n\n"
         f"{vacancies_payload}\n"
+        f"{language_rule}"
     )
 
 
