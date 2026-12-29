@@ -10,7 +10,7 @@ from typing import Any
 
 import requests
 
-from models import Vacancy, clean_whitespace, sanitize_log_text
+from models import Vacancy, clean_whitespace
 from sources import normalize_http_url, parse_iso_date, strip_html
 
 logger = logging.getLogger("design_jobs_radar")
@@ -123,11 +123,10 @@ def fetch_jooble_vacancies(
         except Exception as exc:
             failed_queries += 1
             logger.warning(
-                "Jooble query %d/%d error (%s): %s",
+                "Jooble query %d/%d error (%s).",
                 idx + 1,
                 len(queries),
                 type(exc).__name__,
-                sanitize_log_text(exc)[:140],
             )
             continue
 

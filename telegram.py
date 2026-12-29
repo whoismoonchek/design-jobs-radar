@@ -175,7 +175,7 @@ def _format_location_and_format(vacancy: Vacancy) -> str:
 
 
 def format_company_display(vacancy: Vacancy) -> str:
-    """Возвращает название компании; если его нет — домен для сайта компании (напр. besta.wroc.pl),
+    """Возвращает название компании; если его нет — домен для сайта компании (напр. studio.example.pl),
     а для сайтов вакансий/агрегаторов — 'не указана'.
     """
     raw = clean_whitespace(vacancy.company)

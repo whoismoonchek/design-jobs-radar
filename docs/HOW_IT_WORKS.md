@@ -20,7 +20,7 @@ flowchart LR
 2. **Search.** Jooble and Adzuna give ready lists. Tavily finds career pages of companies. If one source is down or has no key, the bot goes on with the others.
 3. **Reading company pages.** Up to 100 pages per run, one at a time per site, respecting `robots.txt`. Freelance marketplaces, articles, courses and lists of jobs are skipped.
 4. **Quick filter, without AI.** Out go closed and old offers (over 45 days), other cities without remote work, UX/UI, web, architecture and CAD roles, senior and lead positions. The bot also knows that in Polish *grafik* means both a designer and a work schedule. Copies of one job are merged, and the company's own page wins.
-5. **AI comparison.** Gemini gets the remaining jobs in batches of 10 with your profile from `settings.json`. It translates, sums up, lists the gaps and gives a score. Only 6 and higher goes on. If a model is unavailable, the bot tries the next one from `config.json`.
+5. **AI comparison.** Gemini gets the remaining jobs in batches of 10 with your profile from the settings. It translates, sums up, lists the gaps and gives a score. Only 6 and higher goes on. If a model is unavailable, the bot tries the next one from `config.json`.
 6. **Link check and delivery.** The links are opened once more. The best 25 jobs come as cards, the rest as one short list. If Gemini is down completely, you get a list without scores.
 7. **Memory.** `data/seen.json` keeps only hashes and dates: no job titles, no company names. If sending fails, the job isn't marked as seen and comes next time.
 
@@ -28,9 +28,10 @@ flowchart LR
 
 | File | Purpose |
 |---|---|
-| `settings.json` | Your settings: language, city, skills. The only file you need to edit |
+| `settings.json` | Example settings: language, city, skills. Put yours here in a private copy, or into the `SETTINGS_JSON` secret |
+| `cities.json` | Cities of Poland: coordinates and suburbs |
 | `config.json` | Fine tuning: roles, limits, search phrases, site lists |
-| `settings.py` | Puts `settings.json` on top of `config.json` and explains typos |
+| `settings.py` | Finds your settings (the secret, `settings.local.json` or `settings.json`), puts them on top of `config.json` and explains typos |
 | `i18n.py` | All message texts in four languages |
 | `check.py` | The "Check my setup" button |
 | `main.py` | Runs all steps in order |
@@ -57,6 +58,7 @@ python -m venv .venv
 source .venv/bin/activate               # Windows: .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 cp .env.example .env                    # put your keys into .env
+cp settings.json settings.local.json    # put your settings there and remove the "example" line
 
 python check.py                         # check the keys
 python main.py --force                  # a real run

@@ -1,5 +1,5 @@
 """Офлайн-тесты фильтров: даты (45 дней, validThrough, старый текст), закрытые вакансии, 403,
-география Вроцлав + 26 км / удалёнка по Польше, исключения UX/UI/CAD/senior/>2 лет и дедупликация.
+география Люблин + 25 км / удалёнка по Польше, исключения UX/UI/CAD/senior/>2 лет и дедупликация.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.json"
 
 
 def _load_config() -> dict:
-    return load_config(CONFIG_PATH)
+    return load_config(CONFIG_PATH, CONFIG_PATH.parent / "tests" / "fixtures" / "settings.json")
 
 
 class TestFilters(unittest.TestCase):
@@ -39,7 +39,7 @@ class TestFilters(unittest.TestCase):
         v_pub = Vacancy(
             title="Junior Grafik Komputerowy",
             company="Studio A",
-            location="Wrocław",
+            location="Lublin",
             url="https://example.pl/job/1",
             source="adzuna",
             date_iso="2026-12-01",
@@ -52,7 +52,7 @@ class TestFilters(unittest.TestCase):
         v_upd = Vacancy(
             title="Grafik",
             company="Studio B",
-            location="Wrocław",
+            location="Lublin",
             url="https://example.pl/job/2",
             source="jooble",
             date_iso="2026-11-10",  # 42 дня назад <= 45
@@ -67,7 +67,7 @@ class TestFilters(unittest.TestCase):
         vac = Vacancy(
             title="Grafik Komputerowy",
             company="Studio Old",
-            location="Wrocław",
+            location="Lublin",
             url="https://example.pl/job/old",
             source="adzuna",
             date_iso="2026-11-01",  # 51 день назад > 45
@@ -81,7 +81,7 @@ class TestFilters(unittest.TestCase):
         vac = Vacancy(
             title="Graphic Designer",
             company="Studio Exp",
-            location="Wrocław",
+            location="Lublin",
             url="https://example.pl/job/exp",
             source="tavily",
             date_iso="2026-12-10",
@@ -96,7 +96,7 @@ class TestFilters(unittest.TestCase):
         v_fresh_unknown = Vacancy(
             title="Grafik komputerowy",
             company="Agencja X",
-            location="Wrocław",
+            location="Lublin",
             url="https://example.pl/job/u1",
             source="tavily",
             description="Działamy od 2015 roku i mamy ponad 10 lat na rynku. Szukamy grafika (Photoshop, Figma).",
@@ -112,7 +112,7 @@ class TestFilters(unittest.TestCase):
         v_old_text = Vacancy(
             title="Staż Grafik",
             company="Agencja Y",
-            location="Wrocław",
+            location="Lublin",
             url="https://example.pl/job/u2",
             source="tavily",
             description="Rekrutacja lato 2024. Aplikuj do 15.06.2024. Szukamy stażysty grafika.",
@@ -130,7 +130,7 @@ class TestFilters(unittest.TestCase):
             vac = Vacancy(
                 title="Grafik komputerowy",
                 company="Firma",
-                location="Wrocław",
+                location="Lublin",
                 url="https://example.pl/job/closed",
                 source="tavily",
                 description=f"Uwaga: {phrase}. Dziękujemy za zgłoszenia.",
@@ -145,10 +145,10 @@ class TestFilters(unittest.TestCase):
         v_403 = Vacancy(
             title="Junior Grafik Komputerowy",
             company="Protected Studio",
-            location="Wrocław",
+            location="Lublin",
             url="https://protected.pl/kariera/grafik",
             source="tavily",
-            description="Szukamy grafika komputerowego (Photoshop, Figma). Praca we Wrocławiu.",
+            description="Szukamy grafika komputerowego (Photoshop, Figma). Praca w Lublinie.",
             is_closed=False,
             page_status="blocked_or_timeout",
             date_status="unknown",
@@ -159,13 +159,13 @@ class TestFilters(unittest.TestCase):
 
     # --- География и удалёнка ---
 
-    def test_geography_wroclaw_and_26km_allows_office_hybrid_remote(self) -> None:
+    def test_geography_lublin_and_25km_allows_office_hybrid_remote(self) -> None:
         for loc, desc in (
-            ("Wrocław", "Praca stacjonarna w biurze."),
-            ("Wrocław", "Praca hybrydowa 2 dni w biurze."),
-            ("Wrocław", "Praca 100% zdalna."),
-            ("Bielany Wrocławskie", "Praca stacjonarna."),
-            ("Oława", "Praca na miejscu w siedzibie firmy."),
+            ("Lublin", "Praca stacjonarna w biurze."),
+            ("Lublin", "Praca hybrydowa 2 dni w biurze."),
+            ("Lublin", "Praca 100% zdalna."),
+            ("Świdnik", "Praca stacjonarna."),
+            ("Łęczna", "Praca na miejscu w siedzibie firmy."),
         ):
             vac = Vacancy(
                 title="Grafik komputerowy",
@@ -178,21 +178,21 @@ class TestFilters(unittest.TestCase):
             ok, reason = check_geography(vac, self.config)
             self.assertTrue(ok, msg=f"Should accept {loc} / {desc}, got {reason}")
 
-        # Проверка радиуса 26 км по координатам (Siechnice ~13 км от Вроцлава)
+        # Проверка радиуса 25 км по координатам (Świdnik ~9 км от Люблина)
         v_near = Vacancy(
             title="Grafik",
             company="Firma Near",
-            location="Dolnośląskie",
+            location="Lubelskie",
             url="https://example.pl/near",
             source="adzuna",
             description="Praca stacjonarna.",
-            latitude=51.033,
-            longitude=17.149,
+            latitude=51.2197,
+            longitude=22.6962,
         )
         ok_near, _ = check_geography(v_near, self.config)
         self.assertTrue(ok_near)
 
-        # Легница (~62 км от Вроцлава) в офисе -> отклонить
+        # Легница (~450 км от Люблина) в офисе -> отклонить
         v_far = Vacancy(
             title="Grafik",
             company="Firma Far",
@@ -205,7 +205,7 @@ class TestFilters(unittest.TestCase):
         )
         ok_far, reason_far = check_geography(v_far, self.config)
         self.assertFalse(ok_far)
-        self.assertEqual(reason_far, "location_not_wroclaw_or_remote")
+        self.assertEqual(reason_far, "location_not_city_or_remote")
 
     def test_geography_rest_of_poland_remote_only(self) -> None:
         # Варшава офис / гибрид -> отклонить
@@ -220,7 +220,7 @@ class TestFilters(unittest.TestCase):
             )
             ok, reason = check_geography(vac, self.config)
             self.assertFalse(ok)
-            self.assertEqual(reason, "location_not_wroclaw_or_remote")
+            self.assertEqual(reason, "location_not_city_or_remote")
 
         # Краков полностью удалённо -> принять
         v_remote_pl = Vacancy(
@@ -282,7 +282,7 @@ class TestFilters(unittest.TestCase):
             vac = Vacancy(
                 title=title,
                 company="Test Co",
-                location="Wrocław",
+                location="Lublin",
                 url="https://example.pl/excl",
                 source="jooble",
                 description=desc,
@@ -296,7 +296,7 @@ class TestFilters(unittest.TestCase):
         v_intern = Vacancy(
             title="Staż Grafik Komputerowy",
             company="Agencja",
-            location="Wrocław",
+            location="Lublin",
             url="https://example.pl/intern",
             source="jooble",
             description="Zapraszamy na płatny staż. Photoshop, Figma, grafika do social media.",
@@ -310,7 +310,7 @@ class TestFilters(unittest.TestCase):
         v_unspecified = Vacancy(
             title="Grafik komputerowy",
             company="Agencja",
-            location="Wrocław",
+            location="Lublin",
             url="https://example.pl/unspec",
             source="jooble",
             description="Tworzenie banerów, plakatów i grafik do social media w Photoshop i Figma.",
@@ -323,7 +323,7 @@ class TestFilters(unittest.TestCase):
         v_two_years = Vacancy(
             title="Junior Graphic Designer",
             company="Agencja",
-            location="Wrocław",
+            location="Lublin",
             url="https://example.pl/2y",
             source="jooble",
             description="Działamy ponad 12 lat na rynku. Wymagane 1-2 lata doświadczenia. Photoshop, Figma.",
@@ -338,7 +338,7 @@ class TestFilters(unittest.TestCase):
         v_agg = Vacancy(
             title="Grafik komputerowy",
             company="Kreatywna Firma Sp. z o.o.",
-            location="Wroclaw, dolnoslaskie",
+            location="Lublin, lubelskie",
             url="https://pl.jooble.org/desc/12345",
             source="jooble",
             is_company_site=False,
@@ -351,7 +351,7 @@ class TestFilters(unittest.TestCase):
         v_company = Vacancy(
             title="Grafik Komputerowy (m/k)",
             company="Kreatywna Firma",
-            location="Wrocław",
+            location="Lublin",
             url="https://kreatywnafirma.pl/kariera/grafik-komputerowy",
             source="tavily",
             is_company_site=True,
@@ -377,18 +377,18 @@ class TestFilters(unittest.TestCase):
         v_good = Vacancy(
             title="Junior Grafik Komputerowy",
             company="Good Studio",
-            location="Wrocław",
+            location="Lublin",
             url="https://goodstudio.pl/kariera/grafik",
             source="tavily",
             is_company_site=True,
             date_iso="2026-12-20",
             date_status="published",
-            description="Photoshop, Figma, grafika social media, praca hybrydowa we Wrocławiu.",
+            description="Photoshop, Figma, grafika social media, praca hybrydowa w Lublinie.",
         )
         v_bad = Vacancy(
             title="Senior UX/UI Designer",
             company="Bad Studio",
-            location="Wrocław",
+            location="Lublin",
             url="https://badstudio.pl/ux",
             source="adzuna",
             date_iso="2026-12-20",
@@ -433,7 +433,7 @@ class TestFilters(unittest.TestCase):
             vac = Vacancy(
                 title=title,
                 company="Logistyka PL",
-                location="Wrocław",
+                location="Lublin",
                 url="https://logistyka.pl/job/1",
                 source="jooble",
                 description=desc,
@@ -446,7 +446,7 @@ class TestFilters(unittest.TestCase):
         v_designer_title = Vacancy(
             title="Grafik komputerowy",
             company="Studio Kreacji",
-            location="Wrocław",
+            location="Lublin",
             url="https://studio.pl/kariera/grafik",
             source="jooble",
             description="Tworzenie materiałów promocyjnych, elastyczny grafik pracy.",
@@ -459,7 +459,7 @@ class TestFilters(unittest.TestCase):
         v_explicit_desc = Vacancy(
             title="Specjalista ds. Social Media",
             company="Agencja Media",
-            location="Wrocław",
+            location="Lublin",
             url="https://media.pl/kariera/sm",
             source="jooble",
             description="Projektowanie graficzne postów w Photoshop i Figma. Elastyczny grafik pracy.",
@@ -497,7 +497,7 @@ class TestFilters(unittest.TestCase):
             )
             ok_c, reason_c = check_geography(vac_city, self.config)
             self.assertFalse(ok_c, msg=f"Should reject specific city {city!r} without remote")
-            self.assertEqual(reason_c, "location_not_wroclaw_or_remote")
+            self.assertEqual(reason_c, "location_not_city_or_remote")
             self.assertFalse(vac_city.format_check_note)
 
     # --- Пункт 8: исправление формата даты %d/%m/%Y ---
@@ -514,7 +514,7 @@ class TestFilters(unittest.TestCase):
     def test_graficzka_and_unqualified_designer_pass_while_ux_designer_rejected(self) -> None:
         passing_cases = [
             ("Graficzka", "Tworzenie grafik do kampanii reklamowych."),
-            ("Szukamy graficzki do zespołu", "Praca we Wrocławiu, elastyczne godziny."),
+            ("Szukamy graficzki do zespołu", "Praca w Lublinie, elastyczne godziny."),
             ("Junior Designer", "Tworzenie banerów i materiałów marketingowych w Canva."),
             ("Designer", "Social media, plakaty oraz identyfikacja wizualna marki."),
         ]
@@ -522,7 +522,7 @@ class TestFilters(unittest.TestCase):
             vac = Vacancy(
                 title=title,
                 company="Studio Kreacji",
-                location="Wrocław",
+                location="Lublin",
                 url="https://studio.pl/kariera/1",
                 source="tavily",
                 description=desc,
@@ -534,7 +534,7 @@ class TestFilters(unittest.TestCase):
         v_empty_designer = Vacancy(
             title="Designer",
             company="Firma",
-            location="Wrocław",
+            location="Lublin",
             url="https://firma.pl/kariera/2",
             source="tavily",
             description="Obsługa zapytań i kontakt telefoniczny z klientami.",
@@ -548,7 +548,7 @@ class TestFilters(unittest.TestCase):
             vac_bad = Vacancy(
                 title=bad_title,
                 company="Studio Bad",
-                location="Wrocław",
+                location="Lublin",
                 url="https://studio.pl/kariera/bad",
                 source="tavily",
                 description="Banery, social media, materiały marketingowe, plakaty, identyfikacja wizualna, Canva.",
@@ -571,7 +571,7 @@ class TestFilters(unittest.TestCase):
             Vacancy(
                 title=f"Junior Graphic Designer {idx}",
                 company=f"Client {idx}",
-                location="Wrocław",
+                location="Lublin",
                 url=u,
                 source="jooble",
                 date_iso="2026-12-20",
@@ -584,11 +584,11 @@ class TestFilters(unittest.TestCase):
         self.assertEqual(len(res.kept), 0)
         self.assertEqual(res.reason_counts["freelance_platform"], len(freelance_urls))
 
-    def test_deduplication_merges_bluebinary_wroclaw_and_country_list_keeping_company_url(self) -> None:
+    def test_deduplication_merges_pixelmost_lublin_and_country_list_keeping_company_url(self) -> None:
         v_jooble = Vacancy(
             title="Graphic Designer",
-            company="BLUEBINARY",
-            location="Wrocław",
+            company="PIXELMOST",
+            location="Lublin",
             url="https://pl.jooble.org/desc/98765",
             source="jooble",
             is_company_site=False,
@@ -600,9 +600,9 @@ class TestFilters(unittest.TestCase):
         )
         v_company = Vacancy(
             title="Graphic Designer",
-            company="BLUEBINARY Sp. z o.o.",
+            company="PIXELMOST Sp. z o.o.",
             location="Austria, Belgium, Bulgaria, Croatia, France, Germany, Poland, Spain",
-            url="https://bluebinary.com/careers/graphic-designer",
+            url="https://pixelmost.example.com/careers/graphic-designer",
             source="tavily",
             is_company_site=True,
             work_format="remote",
@@ -612,13 +612,13 @@ class TestFilters(unittest.TestCase):
             contract_type=None,
             description="Fully remote Graphic Designer across Europe. Photoshop, Figma.",
         )
-        deduped, removed = deduplicate_vacancies([v_jooble, v_company])
+        deduped, removed = deduplicate_vacancies([v_jooble, v_company], config=self.config)
         self.assertEqual(removed, 1)
         self.assertEqual(len(deduped), 1)
         winner = deduped[0]
-        self.assertEqual(winner.url, "https://bluebinary.com/careers/graphic-designer")
+        self.assertEqual(winner.url, "https://pixelmost.example.com/careers/graphic-designer")
         self.assertTrue(winner.is_company_site)
-        self.assertEqual(winner.location, "Wrocław · удалённо")
+        self.assertEqual(winner.location, "Lublin · удалённо")
         self.assertEqual(winner.salary, "6000 - 7500 PLN")
         self.assertEqual(winner.contract_type, "B2B")
         self.assertEqual(winner.date_iso, "2026-12-20")
@@ -628,11 +628,11 @@ class TestFilters(unittest.TestCase):
         v_wro = Vacancy(
             title="Grafik komputerowy",
             company="Drukarnia X",
-            location="Wrocław",
-            url="https://drukarnia.pl/wroclaw",
+            location="Lublin",
+            url="https://drukarnia.pl/lublin",
             source="jooble",
             work_format="office",
-            description="Praca stacjonarna we Wrocławiu.",
+            description="Praca stacjonarna w Lublinie.",
         )
         v_krk = Vacancy(
             title="Grafik komputerowy",
@@ -647,7 +647,7 @@ class TestFilters(unittest.TestCase):
         self.assertEqual(removed_cities, 0)
         self.assertEqual(len(deduped_cities), 2)
 
-    def test_bluebinary_jooble_wroclaw_and_company_40_countries_without_remote_merge_after_geography(self) -> None:
+    def test_pixelmost_jooble_lublin_and_company_40_countries_without_remote_merge_after_geography(self) -> None:
         forty_countries = ", ".join(
             [
                 "Albania", "Algeria", "Andorra", "Argentina", "Armenia", "Australia", "Austria",
@@ -662,8 +662,8 @@ class TestFilters(unittest.TestCase):
         def _make_pair() -> tuple[Vacancy, Vacancy]:
             v_jooble = Vacancy(
                 title="Graphic Designer",
-                company="BLUEBINARY",
-                location="Wrocław",
+                company="PIXELMOST",
+                location="Lublin",
                 url="https://pl.jooble.org/desc/98765",
                 source="jooble",
                 is_company_site=False,
@@ -675,9 +675,9 @@ class TestFilters(unittest.TestCase):
             )
             v_company = Vacancy(
                 title="Graphic Designer",
-                company="BLUEBINARY",
+                company="PIXELMOST",
                 location=forty_countries,
-                url="https://bluebinary.com/careers/graphic-designer",
+                url="https://pixelmost.example.com/careers/graphic-designer",
                 source="tavily",
                 is_company_site=True,
                 date_iso=None,
@@ -695,9 +695,9 @@ class TestFilters(unittest.TestCase):
             res = filter_vacancies(pair, seen={}, config=self.config, today_utc=self.today)
             self.assertEqual(len(res.kept), 1)
             merged = res.kept[0]
-            self.assertEqual(merged.url, "https://bluebinary.com/careers/graphic-designer")
+            self.assertEqual(merged.url, "https://pixelmost.example.com/careers/graphic-designer")
             self.assertTrue(merged.is_company_site)
-            self.assertEqual(merged.location, "Wrocław")
+            self.assertEqual(merged.location, "Lublin")
             self.assertFalse(merged.format_check_note)
             self.assertEqual(merged.salary, "6000 - 7500 PLN")
             self.assertEqual(merged.contract_type, "B2B")
@@ -715,13 +715,13 @@ class TestFilters(unittest.TestCase):
         self.assertEqual(len(res_seen.kept), 0)
         self.assertEqual(res_seen.reason_counts["already_seen"], 1)
 
-        # Если копия с сайта компании подтверждённо удалённая, а копия с Jooble — Вроцлав -> "Wrocław · удалённо"
+        # Если копия с сайта компании подтверждённо удалённая, а копия с Jooble — Люблин -> "Lublin · удалённо"
         v_j3, v_c3 = _make_pair()
         v_c3.description = "Fully remote Graphic Designer. Requirements: Photoshop, Figma."
         res_both = filter_vacancies([v_j3, v_c3], seen={}, config=self.config, today_utc=self.today)
         self.assertEqual(len(res_both.kept), 1)
-        self.assertEqual(res_both.kept[0].url, "https://bluebinary.com/careers/graphic-designer")
-        self.assertEqual(res_both.kept[0].location, "Wrocław · удалённо")
+        self.assertEqual(res_both.kept[0].url, "https://pixelmost.example.com/careers/graphic-designer")
+        self.assertEqual(res_both.kept[0].location, "Lublin · удалённо")
         self.assertEqual(res_both.kept[0].work_format, "remote")
 
         # Копия, не прошедшая фильтр по месту (офис в Кракове), отбрасывается ДО склейки и не портит удалённую копию
@@ -751,7 +751,7 @@ class TestFilters(unittest.TestCase):
         self.assertEqual(len(res_geo.kept), 1)
         self.assertEqual(res_geo.kept[0].url, "https://pl.jooble.org/desc/55555")
         self.assertEqual(res_geo.kept[0].location, "Polska")
-        self.assertEqual(res_geo.reason_counts["location_not_wroclaw_or_remote"], 1)
+        self.assertEqual(res_geo.reason_counts["location_not_city_or_remote"], 1)
 
 
 if __name__ == "__main__":

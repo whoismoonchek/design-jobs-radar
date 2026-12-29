@@ -372,8 +372,8 @@ def build_batch_prompt(batch: list[tuple[int, Vacancy]], config: dict[str, Any])
     vacancies_payload = "\n\n".join(blocks)
 
     geo = config.get("geography") or {}
-    city = str(geo.get("target_city") or "Wrocław")
-    radius = int(geo.get("target_radius_km") or 26)
+    city = str(geo.get("target_city") or "Polska")
+    radius = int(geo.get("target_radius_km") or 25)
     years = int(criteria.get("max_required_experience_years") or 2)
     language = str(config.get("language") or DEFAULT_LANGUAGE)
     language_rule = ""

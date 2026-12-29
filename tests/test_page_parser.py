@@ -79,7 +79,7 @@ class TestPageParser(unittest.TestCase):
                   "@type": "Place",
                   "address": {
                     "@type": "PostalAddress",
-                    "addressLocality": "Wrocław",
+                    "addressLocality": "Lublin",
                     "addressCountry": "PL"
                   }
                 },
@@ -110,7 +110,7 @@ class TestPageParser(unittest.TestCase):
         self.assertEqual(vac.valid_through_iso, "2027-01-15")
         self.assertEqual(vac.work_format, "remote")
         self.assertEqual(vac.salary, "5000 - 6500 PLN/month")
-        self.assertIn("Wrocław", vac.location)
+        self.assertIn("Lublin", vac.location)
         self.assertTrue(vac.is_company_site)
 
     def test_rejects_article_course_and_portfolio_pages(self) -> None:
@@ -157,18 +157,18 @@ class TestPageParser(unittest.TestCase):
         <html><head><title>Kariera - Studio Alfa</title></head>
         <body>
           <h1>Kariera</h1>
-          <a href="/kariera/junior-grafik-wroclaw">Junior Grafik Wrocław</a>
+          <a href="/kariera/junior-grafik-lublin">Junior Grafik Lublin</a>
           <a href="https://external-site.pl/kariera/grafik">External Link</a>
           <a href="/blog/aktualnosci">Blog</a>
           <a href="/kariera/brochure.pdf">PDF</a>
         </body></html>
         """
         child_html = """
-        <html><head><title>Junior Grafik Wrocław</title>
+        <html><head><title>Junior Grafik Lublin</title>
         <meta property="og:site_name" content="Studio Alfa">
         </head><body>
-          <h1>Junior Grafik Wrocław</h1>
-          <p>Poszukujemy Junior Grafika do naszego biura we Wrocławiu. Zakres obowiązków: banery, social media,
+          <h1>Junior Grafik Lublin</h1>
+          <p>Poszukujemy Junior Grafika do naszego biura w Lublinie. Zakres obowiązków: banery, social media,
           miniatury YouTube. Wymagania: Photoshop, Figma, kreatywność. Oferujemy umowę o pracę i rozwój. Aplikuj i wyślij CV!</p>
         </body></html>
         """
@@ -176,8 +176,8 @@ class TestPageParser(unittest.TestCase):
             {
                 "https://studioalfa.pl/robots.txt": _FakeResponse(404, "", "https://studioalfa.pl/robots.txt"),
                 "https://studioalfa.pl/kariera": _FakeResponse(200, listing_html, "https://studioalfa.pl/kariera"),
-                "https://studioalfa.pl/kariera/junior-grafik-wroclaw": _FakeResponse(
-                    200, child_html, "https://studioalfa.pl/kariera/junior-grafik-wroclaw"
+                "https://studioalfa.pl/kariera/junior-grafik-lublin": _FakeResponse(
+                    200, child_html, "https://studioalfa.pl/kariera/junior-grafik-lublin"
                 ),
             }
         )
@@ -196,7 +196,7 @@ class TestPageParser(unittest.TestCase):
         self.assertEqual(stats.listing_pages, 1)
         self.assertEqual(stats.listing_links_followed, 1)
         self.assertEqual(len(vacancies), 1)
-        self.assertEqual(vacancies[0].url, "https://studioalfa.pl/kariera/junior-grafik-wroclaw")
+        self.assertEqual(vacancies[0].url, "https://studioalfa.pl/kariera/junior-grafik-lublin")
         self.assertEqual(vacancies[0].date_status, "unknown")
         # Внешний домен не запрашивался
         self.assertNotIn("https://external-site.pl/kariera/grafik", fake_session.requested_urls)
@@ -321,7 +321,7 @@ class TestPageParser(unittest.TestCase):
         child_html_template = """
         <html><head><title>Junior Grafik {idx}</title><meta property="og:site_name" content="Firma {idx}"></head>
         <body><h1>Junior Grafik {idx}</h1>
-        <p>Poszukujemy Junior Grafika do naszego zespołu we Wrocławiu. Wymagania: Photoshop, Figma, tworzenie banerów
+        <p>Poszukujemy Junior Grafika do naszego zespołu w Lublinie. Wymagania: Photoshop, Figma, tworzenie banerów
         i grafik social media. Oferujemy umowę o pracę oraz szkolenia. Aplikuj i wyślij CV już dziś!</p></body></html>
         """
 
@@ -416,8 +416,8 @@ class TestPageParser(unittest.TestCase):
 
     def test_polish_diacritics_decoded_correctly_without_header_charset(self) -> None:
         polish_html = (
-            "<html><head><title>Staż Grafik Wrocław — dołącz do nas</title></head>"
-            "<body><h1>Ogłoszenie: Młodszy Grafik Komputerowy (Wrocław)</h1>"
+            "<html><head><title>Staż Grafik Lublin — dołącz do nas</title></head>"
+            "<body><h1>Ogłoszenie: Młodszy Grafik Komputerowy (Lublin)</h1>"
             "<p>Poszukujemy grafika z umiejętnościami Photoshop, Figma. Zakres obowiązków: banery, "
             "grafiki social media, skład DTP. Oferujemy umowę o pracę i rozwój. Aplikuj i wyślij CV!</p></body></html>"
         )
@@ -434,14 +434,14 @@ class TestPageParser(unittest.TestCase):
             apparent_encoding=None,
         )
         decoded_default = decode_response_html(resp_default)
-        self.assertIn("Wrocław", decoded_default)
+        self.assertIn("Lublin", decoded_default)
         self.assertIn("Ogłoszenie", decoded_default)
         self.assertIn("dołącz", decoded_default)
 
         # 2) Через DomainPoliteFetcher с Content-Type: text/html (без charset) и meta charset=windows-1250
         cp1250_html = (
-            '<html><head><meta charset="windows-1250"><title>Młodszy Grafik Wrocław</title></head>'
-            "<body><h1>Młodszy Grafik Wrocław</h1>"
+            '<html><head><meta charset="windows-1250"><title>Młodszy Grafik Lublin</title></head>'
+            "<body><h1>Młodszy Grafik Lublin</h1>"
             "<p>Poszukujemy grafika komputerowego (Photoshop, Figma). Zakres obowiązków: plakaty, banery, "
             "materiały promocyjne. Oferujemy umowę o pracę. Aplikuj i wyślij CV!</p></body></html>"
         )
@@ -462,14 +462,14 @@ class TestPageParser(unittest.TestCase):
         fetcher = DomainPoliteFetcher(max_pages=5, same_domain_delay=0.0, session=fake_session)  # type: ignore[arg-type]
         res = fetcher.fetch_and_parse("https://cp1250.pl/kariera/grafik")
         assert res is not None and res.vacancy is not None
-        self.assertEqual(res.vacancy.title, "Młodszy Grafik Wrocław")
+        self.assertEqual(res.vacancy.title, "Młodszy Grafik Lublin")
         self.assertIn("obowiązków", res.vacancy.description)
 
     # --- Пункт 5: сайты вакансий не считаются сайтами компаний + лимит 20 в первой волне ---
 
     def test_job_boards_marked_non_company_and_capped_at_20_in_wave1(self) -> None:
         self.assertTrue(is_job_board_url("https://rocketjobs.pl/oferta/grafik"))
-        self.assertTrue(is_job_board_url("https://wroclaw.olx.pl/d/oferta/grafik"))
+        self.assertTrue(is_job_board_url("https://lublin.olx.pl/d/oferta/grafik"))
         self.assertTrue(is_job_board_url("https://pl.talent.com/view?id=1"))
         self.assertTrue(is_job_board_url("https://www.glassdoor.com/job-listing/1"))
         self.assertFalse(is_job_board_url("https://studioalfa.pl/kariera/grafik"))
@@ -481,7 +481,7 @@ class TestPageParser(unittest.TestCase):
          "hiringOrganization": {"name": "Agencja"}, "description": "Photoshop, Figma"}
         </script></head><body><h1>Grafik</h1></body></html>
         """
-        res_board = parse_html_page("https://wroclaw.olx.pl/oferta/grafik-1", html_doc)
+        res_board = parse_html_page("https://lublin.olx.pl/oferta/grafik-1", html_doc)
         assert res_board.vacancy is not None
         self.assertFalse(res_board.vacancy.is_company_site)
 
@@ -533,7 +533,7 @@ class TestPageParser(unittest.TestCase):
         self.assertEqual(res.discovered_links, [])
 
         # На любом сайте (даже не в job_board_domains) title/h1 с "jobs found" / "ofert pracy" / числом вакансий -> подборка
-        for heading in ("120 jobs found", "Total jobs: 35", "48 ofert pracy — Grafik", "Oferty pracy Wrocław"):
+        for heading in ("120 jobs found", "Total jobs: 35", "48 ofert pracy — Grafik", "Oferty pracy Lublin"):
             any_site_html = f"""
             <html><head><title>{heading}</title></head>
             <body><h1>{heading}</h1>
@@ -585,12 +585,12 @@ class TestPageParser(unittest.TestCase):
         )
         fetcher = DomainPoliteFetcher(max_pages=50, timeout_seconds=10, same_domain_delay=0.0, session=fake_session)  # type: ignore[arg-type]
 
-        v_closed = Vacancy(title="G1", company="C1", location="Wrocław", url="https://closed.pl/job/1", source="jooble", seen_hash="a" * 64)
-        v_gone = Vacancy(title="G2", company="C2", location="Wrocław", url="https://gone.pl/job/2", source="jooble", seen_hash="b" * 64)
-        v_403 = Vacancy(title="G3", company="C3", location="Wrocław", url="https://waf.pl/job/3", source="jooble", seen_hash="c" * 64)
-        v_timeout = Vacancy(title="G4", company="C4", location="Wrocław", url="https://slow.pl/job/4", source="jooble", seen_hash="d" * 64)
-        v_robots = Vacancy(title="G5", company="C5", location="Wrocław", url="https://robots.pl/blocked-by-robots/job/5", source="jooble", seen_hash="e" * 64)
-        v_ok = Vacancy(title="G6", company="C6", location="Wrocław", url="https://ok.pl/job/6", source="jooble", seen_hash="f" * 64)
+        v_closed = Vacancy(title="G1", company="C1", location="Lublin", url="https://closed.pl/job/1", source="jooble", seen_hash="a" * 64)
+        v_gone = Vacancy(title="G2", company="C2", location="Lublin", url="https://gone.pl/job/2", source="jooble", seen_hash="b" * 64)
+        v_403 = Vacancy(title="G3", company="C3", location="Lublin", url="https://waf.pl/job/3", source="jooble", seen_hash="c" * 64)
+        v_timeout = Vacancy(title="G4", company="C4", location="Lublin", url="https://slow.pl/job/4", source="jooble", seen_hash="d" * 64)
+        v_robots = Vacancy(title="G5", company="C5", location="Lublin", url="https://robots.pl/blocked-by-robots/job/5", source="jooble", seen_hash="e" * 64)
+        v_ok = Vacancy(title="G6", company="C6", location="Lublin", url="https://ok.pl/job/6", source="jooble", seen_hash="f" * 64)
 
         alive, closed_hashes = verify_vacancies_before_send(
             vacancies=[v_closed, v_gone, v_403, v_timeout, v_robots, v_ok],
@@ -611,10 +611,10 @@ class TestPageParser(unittest.TestCase):
          "description": "Photoshop, Figma, banery."}
         </script></head><body><h1>Grafik komputerowy</h1></body></html>
         """
-        res_company = parse_html_page("https://www.besta.wroc.pl/kariera/grafik", html_no_org)
+        res_company = parse_html_page("https://www.studio.example.pl/kariera/grafik", html_no_org)
         assert res_company.vacancy is not None
         self.assertTrue(res_company.vacancy.is_company_site)
-        self.assertEqual(res_company.vacancy.company, "besta.wroc.pl")
+        self.assertEqual(res_company.vacancy.company, "studio.example.pl")
 
         res_board = parse_html_page("https://rocketjobs.pl/oferta/grafik-1", html_no_org)
         assert res_board.vacancy is not None
@@ -623,7 +623,7 @@ class TestPageParser(unittest.TestCase):
 
     def test_singular_oferta_pracy_is_vacancy_while_plural_oferty_ofert_is_roundup(self) -> None:
         vacancy_titles = (
-            "Oferta pracy Grafik komputerowy, Firma, Wrocław",
+            "Oferta pracy Grafik komputerowy, Firma, Lublin",
             "Oferta pracy: Junior Grafik",
         )
         for title in vacancy_titles:
@@ -631,7 +631,7 @@ class TestPageParser(unittest.TestCase):
             <html><head><title>{title}</title></head>
             <body>
               <h1>{title}</h1>
-              <p>Poszukujemy grafika komputerowego do naszego zespołu we Wrocławiu. Wymagania: Photoshop, Figma,
+              <p>Poszukujemy grafika komputerowego do naszego zespołu w Lublinie. Wymagania: Photoshop, Figma,
               tworzenie banerów i grafik social media. Oferujemy umowę o pracę oraz wsparcie zespołu. Aplikuj i wyślij CV!</p>
             </body></html>
             """

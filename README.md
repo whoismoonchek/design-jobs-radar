@@ -10,7 +10,7 @@ It's made for people starting out: internships, junior roles and jobs that ask f
 
 *An example with a made-up job.*
 
-## What it does for you
+## What it does
 
 - **Searches wider than one site.** Job search engines and the career pages of companies themselves.
 - **Shows fresh offers.** Offers older than 45 days are dropped, and links are checked before sending.
@@ -18,7 +18,7 @@ It's made for people starting out: internships, junior roles and jobs that ask f
 - **Doesn't repeat itself.** It remembers the jobs it has already sent you.
 - **Speaks your language.** English, Polish, Ukrainian or Russian, whatever language the offer is in.
 
-## Start in 6 steps
+## How to start
 
 No coding: everything happens in the browser. You need a GitHub account and Telegram.
 
@@ -48,7 +48,7 @@ Look for `"chat":{"id":123456789`. That number is your **chat ID**.
 
 Keep keys only here. Never paste them into files or chats.
 
-**6. Tell the bot about yourself.** Open `settings.json` in your copy, press the pencil ✏️, replace everything with this example, change it to fit you and press **Commit changes**:
+**6. Tell the bot about yourself.** Copy this example to any text editor and change it to fit you:
 
 ```json
 {
@@ -56,7 +56,7 @@ Keep keys only here. Never paste them into files or chats.
 
   "city": "Warszawa",
   "radius_km": 25,
-  "nearby_towns": ["Pruszków", "Piaseczno"],
+  "nearby_towns": ["Grodzisk Mazowiecki"],
 
   "max_experience_years": 2,
 
@@ -66,6 +66,11 @@ Keep keys only here. Never paste them into files or chats.
   "my_languages": { "polish": "B2", "english": "B1" }
 }
 ```
+
+Then save it in one of two ways:
+
+- **If your copy is Private:** open `settings.json` in it, press the pencil ✏️, replace everything with your text and press **Commit changes**.
+- **If your copy is Public:** add one more secret, like in step 5. Name: `SETTINGS_JSON`, value: your whole text. Nobody can see secrets, and `settings.json` stays as it is.
 
 ### Check and run
 
@@ -83,18 +88,24 @@ Tavily finds jobs on company websites and is enough to start. These two search e
 
 ## Make it yours
 
-Everything personal is in `settings.json`:
+Your settings from step 6:
 
 | Setting | What it means |
 |---|---|
 | `language` | Language of the messages: `en`, `pl`, `uk` or `ru` |
 | `city` | Your city in Poland. Here you get office, hybrid and remote jobs, from the rest of Poland only remote ones |
 | `radius_km` | How far from the city you're ready to travel |
-| `nearby_towns` | Towns around you to include. Some offers give only a town name, and this list helps not to miss them |
+| `nearby_towns` | More towns around you to include. The bot already knows the suburbs of big cities |
 | `max_experience_years` | Offers asking for more years than this are skipped |
 | `skills`, `skills_i_dont_have`, `experience`, `my_languages` | What each job is compared with. Write in any language |
 
 Search phrases, limits and site lists are in `config.json`. You can leave it alone.
+
+## Privacy
+
+- Your city, skills and experience stay in a GitHub secret or in your private copy. This repository holds only an example.
+- The bot remembers jobs as a code and a date: no titles, no company names.
+- To compare jobs with you, the bot sends the settings from step 6 to Google Gemini. The job search services get only the city, the radius and general phrases like "junior graphic designer". Leave your name, email and phone out of the settings, they aren't needed.
 
 ## If something goes wrong
 
@@ -110,6 +121,10 @@ Open it and read the last lines. One common reason is the daily Gemini limit: tr
 
 GitHub can delay scheduled runs when it's busy. For an exact time see [Schedule](docs/HOW_IT_WORKS.md#schedule).
 
+**You want to change settings kept in the secret**
+
+GitHub doesn't show saved secrets. Keep your text in a file on your side, edit it and paste it again.
+
 **Too few jobs**
 
 Add the job sites from the table above, a bigger `radius_km` or more `nearby_towns`. Quiet weeks also happen.
@@ -120,12 +135,20 @@ Not yet. The search and filters are built for graphic design jobs in Poland.
 
 Curious what happens inside? Read [How it works](docs/HOW_IT_WORKS.md).
 
-## Part of Design Radar
+## Who made this
 
-[Design Radar](https://github.com/whoismoonchek/design-radar) is a small family of Telegram bots for designers. They are set up the same way, so after one you already know the others.
+I'm [whoismoonchek](https://github.com/whoismoonchek), a graphic designer. I built this bot with the help of AI for myself, and then made it usable for everyone.
 
-Next one to try: [Design Trends Radar](https://github.com/whoismoonchek/design-trends-radar). It sums up the design week and helps you talk about it at an interview. You can use the same Telegram bot for both. Make a separate Gemini key in a new Google AI Studio project, so they don't share one daily limit.
+## The Design Radar family
 
-## License
+Small free tools for designers, all by one person. They live together in [Design Radar](https://github.com/whoismoonchek/design-radar).
 
-[MIT](LICENSE): use it, change it, share it.
+| | Project | What it does |
+|---|---|---|
+| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/design-jobs-radar.png" width="40" alt=""> | **[Design Jobs Radar](https://github.com/whoismoonchek/design-jobs-radar)** | Telegram bot: finds fresh graphic design jobs in Poland and compares them with your skills |
+| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/design-trends-radar.png" width="40" alt=""> | **[Design Trends Radar](https://github.com/whoismoonchek/design-trends-radar)** | Telegram bot: sums up the design week |
+| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/clienttime.png" width="40" alt=""> | **[ClientTime](https://github.com/whoismoonchek/clienttime)** | Windows app: shows what time it is for each of your clients |
+| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/dayflow.png" width="40" alt=""> | **[DayFlow](https://github.com/whoismoonchek/dayflow)** | Windows app: a calm calendar for daily tasks |
+| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/chat-folders-for-gemini.png" width="40" alt=""> | **[Chat Folders for Gemini](https://github.com/whoismoonchek/chat-folders-for-gemini)** | Firefox extension: folders for your Gemini chats |
+
+[MIT license](LICENSE)

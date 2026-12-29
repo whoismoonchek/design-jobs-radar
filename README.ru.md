@@ -10,7 +10,7 @@
 
 *Пример с вымышленной вакансией.*
 
-## Чем он помогает
+## Что умеет
 
 - **Ищет не на одном сайте.** Поисковики вакансий и страницы карьеры самих компаний.
 - **Присылает свежее.** Объявления старше 45 дней отсеиваются, а ссылки проверяются перед отправкой.
@@ -18,7 +18,7 @@
 - **Не повторяется.** Помнит, какие вакансии уже присылал.
 - **Говорит на твоём языке.** Русский, украинский, польский или английский, на каком бы языке ни была вакансия.
 
-## Запуск за 6 шагов
+## Как начать
 
 Программировать не нужно, всё делается в браузере. Понадобятся аккаунт GitHub и Telegram.
 
@@ -48,7 +48,7 @@
 
 Храни ключи только здесь. Не вставляй их в файлы и чаты.
 
-**6. Расскажи боту о себе.** Открой `settings.json` в своей копии, нажми карандаш ✏️, замени всё на этот пример, поменяй под себя и нажми **Commit changes**:
+**6. Расскажи боту о себе.** Скопируй этот пример в любой текстовый редактор и поменяй под себя:
 
 ```json
 {
@@ -56,7 +56,7 @@
 
   "city": "Warszawa",
   "radius_km": 25,
-  "nearby_towns": ["Pruszków", "Piaseczno"],
+  "nearby_towns": ["Grodzisk Mazowiecki"],
 
   "max_experience_years": 2,
 
@@ -66,6 +66,11 @@
   "my_languages": { "polish": "B2", "english": "B1" }
 }
 ```
+
+Потом сохрани его одним из двух способов:
+
+- **Если копия Private:** открой в ней `settings.json`, нажми карандаш ✏️, замени всё своим текстом и нажми **Commit changes**.
+- **Если копия Public:** добавь ещё один секрет, как в шаге 5. Название: `SETTINGS_JSON`, значение: весь твой текст. Секреты никто не видит, а `settings.json` не трогай.
 
 ### Проверка и запуск
 
@@ -83,18 +88,24 @@ Tavily ищет вакансии на сайтах компаний, для на
 
 ## Настрой под себя
 
-Всё личное лежит в `settings.json`:
+Твои настройки из шага 6:
 
 | Настройка | Что значит |
 |---|---|
 | `language` | Язык сообщений: `ru`, `uk`, `pl` или `en` |
 | `city` | Твой город в Польше. Здесь подходят офис, гибрид и удалёнка, из остальной Польши — только удалёнка |
 | `radius_km` | Как далеко от города ты готов ездить |
-| `nearby_towns` | Городки рядом, которые тоже подходят. В некоторых вакансиях указан только городок, со списком ты их не пропустишь |
+| `nearby_towns` | Ещё городки рядом, которые подходят. Пригороды больших городов бот уже знает |
 | `max_experience_years` | Вакансии, где просят больше лет опыта, бот пропустит |
 | `skills`, `skills_i_dont_have`, `experience`, `my_languages` | С чем сравнивать вакансии. Можно писать на любом языке |
 
 Поисковые фразы, лимиты и списки сайтов лежат в `config.json`. Его можно не трогать.
+
+## Приватность
+
+- Город, навыки и опыт лежат в секрете GitHub или в твоей закрытой копии. В этом репозитории только пример.
+- Бот помнит вакансии в виде шифра и даты: без названий и компаний.
+- Чтобы сравнить вакансии с тобой, бот отправляет настройки из шага 6 в Google Gemini. Поисковики вакансий получают только город, радиус и общие фразы вроде «junior graphic designer». Имя, почту и телефон в настройки не пиши, они не нужны.
 
 ## Если что-то не так
 
@@ -110,6 +121,10 @@ Tavily ищет вакансии на сайтах компаний, для на
 
 GitHub может задерживать запуски, когда перегружен. Как настроить точное время, написано в разделе [Расписание](docs/HOW_IT_WORKS.ru.md#расписание).
 
+**Нужно поменять настройки в секрете**
+
+GitHub не показывает сохранённые секреты. Держи свой текст в файле у себя, поправь его и вставь заново.
+
 **Приходит мало вакансий**
 
 Добавь сайты вакансий из таблицы выше, увеличь `radius_km` или допиши `nearby_towns`. А ещё бывают просто тихие недели.
@@ -120,12 +135,20 @@ GitHub может задерживать запуски, когда перегр
 
 Интересно, что происходит внутри? Читай [Как это работает](docs/HOW_IT_WORKS.ru.md).
 
-## Часть Design Radar
+## Кто это сделал
 
-[Design Radar](https://github.com/whoismoonchek/design-radar/blob/main/README.ru.md) — небольшая семья Telegram-ботов для дизайнеров. Все настраиваются одинаково: разобрался с одним — знаешь, как запустить остальные.
+Я [whoismoonchek](https://github.com/whoismoonchek), графический дизайнер. Сделал этого бота с помощью ИИ для себя, а потом переделал так, чтобы им мог пользоваться каждый.
 
-Следующим попробуй [Design Trends Radar](https://github.com/whoismoonchek/design-trends-radar/blob/main/README.ru.md): он собирает главное за неделю в дизайне и помогает говорить об этом на собеседовании. Telegram-бота можно использовать того же. А ключ Gemini сделай отдельный, в новом проекте Google AI Studio, чтобы у ботов не был общий дневной лимит.
+## Семья Design Radar
 
-## Лицензия
+Небольшие бесплатные инструменты для дизайнеров от одного автора. Все вместе они живут в [Design Radar](https://github.com/whoismoonchek/design-radar/blob/main/README.ru.md).
 
-[MIT](LICENSE): можно пользоваться, менять и делиться.
+| | Проект | Что делает |
+|---|---|---|
+| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/design-jobs-radar.png" width="40" alt=""> | **[Design Jobs Radar](https://github.com/whoismoonchek/design-jobs-radar/blob/main/README.ru.md)** | Telegram-бот: ищет свежие вакансии графического дизайнера в Польше и сравнивает их с твоими навыками |
+| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/design-trends-radar.png" width="40" alt=""> | **[Design Trends Radar](https://github.com/whoismoonchek/design-trends-radar/blob/main/README.ru.md)** | Telegram-бот: собирает главное за неделю в дизайне |
+| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/clienttime.png" width="40" alt=""> | **[ClientTime](https://github.com/whoismoonchek/clienttime/blob/main/README.ru.md)** | Программа для Windows: показывает, сколько времени у каждого клиента |
+| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/dayflow.png" width="40" alt=""> | **[DayFlow](https://github.com/whoismoonchek/dayflow/blob/main/README.ru.md)** | Программа для Windows: спокойный календарь для дел на каждый день |
+| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/chat-folders-for-gemini.png" width="40" alt=""> | **[Chat Folders for Gemini](https://github.com/whoismoonchek/chat-folders-for-gemini/blob/main/README.ru.md)** | Расширение для Firefox: папки для чатов Gemini |
+
+[Лицензия MIT](LICENSE)

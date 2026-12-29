@@ -1,0 +1,14 @@
+{
+  "language": "ru",
+
+  "city": "Lublin",
+  "radius_km": 25,
+  "nearby_towns": [],
+
+  "max_experience_years": 2,
+
+  "skills": ["Photoshop", "Illustrator", "social media graphics"],
+  "skills_i_dont_have": ["InDesign"],
+  "experience": "1 year of freelance",
+  "my_languages": { "polish": "B2", "english": "B1" }
+}

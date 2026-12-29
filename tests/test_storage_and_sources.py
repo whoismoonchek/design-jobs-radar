@@ -58,7 +58,7 @@ class TestStorageAndSources(unittest.TestCase):
             vac = Vacancy(
                 title="Grafik komputerowy",
                 company="Secret Company Name Sp. z o.o.",
-                location="Wrocław",
+                location="Lublin",
                 url="https://secretcompany.pl/job/1",
                 source="tavily",
             )
@@ -120,7 +120,7 @@ class TestStorageAndSources(unittest.TestCase):
                     "enabled": True,
                     "domain": "pl.jooble.org",
                     "results_per_page": 20,
-                    "queries": [{"keywords": "grafik", "location": "Wrocław", "radius": "26"}],
+                    "queries": [{"keywords": "grafik", "location": "Lublin", "radius": "25"}],
                 }
             }
         }
@@ -135,7 +135,7 @@ class TestStorageAndSources(unittest.TestCase):
                     {
                         "title": "<b>Junior Grafik</b>",
                         "company": "Firma PL",
-                        "location": "Wrocław",
+                        "location": "Lublin",
                         "snippet": "Photoshop &amp; Figma",
                         "salary": "5000 PLN",
                         "type": "Full-time",
@@ -157,14 +157,14 @@ class TestStorageAndSources(unittest.TestCase):
         self.assertEqual(vacs[0].date_iso, "2026-12-20")
         self.assertEqual(vacs[0].title, "Junior Grafik")
         self.assertEqual(mock_sess.calls[0]["url"], "https://pl.jooble.org/api/test-key")
-        self.assertEqual(mock_sess.calls[0]["json"]["radius"], "26")
+        self.assertEqual(mock_sess.calls[0]["json"]["radius"], "25")
 
     def test_adzuna_uses_pl_sort_date_45d_and_ignores_predicted_salary(self) -> None:
         predicted_job = parse_adzuna_job(
             {
                 "title": "Grafik komputerowy",
                 "company": {"display_name": "Studio X"},
-                "location": {"display_name": "Wrocław"},
+                "location": {"display_name": "Lublin"},
                 "description": "Praca z Photoshop i Figma",
                 "created": "2026-12-19T12:00:00Z",
                 "redirect_url": "https://www.adzuna.pl/land/ad/1",
@@ -185,7 +185,7 @@ class TestStorageAndSources(unittest.TestCase):
                     "sort_by": "date",
                     "max_days_old": 45,
                     "results_per_page": 50,
-                    "queries": [{"what": "grafik", "where": "Wrocław", "distance": 26}],
+                    "queries": [{"what": "grafik", "where": "Lublin", "distance": 25}],
                 }
             }
         }
@@ -201,8 +201,8 @@ class TestStorageAndSources(unittest.TestCase):
         params = mock_sess.calls[0]["params"]
         self.assertEqual(params["sort_by"], "date")
         self.assertEqual(params["max_days_old"], 45)
-        self.assertEqual(params["where"], "Wrocław")
-        self.assertEqual(params["distance"], 26)
+        self.assertEqual(params["where"], "Lublin")
+        self.assertEqual(params["distance"], 25)
 
     def test_tavily_runs_all_queries_up_to_cap_and_excludes_domains(self) -> None:
         cfg = {
@@ -243,7 +243,7 @@ class TestStorageAndSources(unittest.TestCase):
         self.assertEqual(candidates[0].url, "https://firma.pl/kariera/grafik")
 
     def test_config_tavily_excludes_jooble_and_adzuna_and_strip_html_unescapes_first(self) -> None:
-        config = load_config()
+        config = load_config(settings_path=Path(__file__).parent / "fixtures" / "settings.json")
         excl = config["sources"]["tavily"]["exclude_domains"]
         freelance = config["sources"]["freelance_domains"]
         self.assertIn("jooble.org", excl)
@@ -272,7 +272,7 @@ class TestStorageAndSources(unittest.TestCase):
                     "country": "poland",
                     "max_results": 5,
                     "exclude_domains": excl,
-                    "queries": ["kariera grafik Wrocław"],
+                    "queries": ["kariera grafik Lublin"],
                 },
             },
         }

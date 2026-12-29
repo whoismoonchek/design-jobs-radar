@@ -109,6 +109,10 @@ def normalize_title(title: str | None) -> str:
     return clean_whitespace(cleaned)
 
 
+# Города, у которых в вакансиях часто пишут район
+_BIG_CITIES = ("warszawa", "krakow", "lodz", "wroclaw", "poznan", "gdansk", "katowice")
+
+
 def normalize_city(location: str | None, work_format: str = "unknown") -> str:
     """Выделяет нормализованный город из строки локации для ключа дедупликации."""
     raw = clean_whitespace(location)
@@ -118,9 +122,10 @@ def normalize_city(location: str | None, work_format: str = "unknown") -> str:
     # Берём первую содержательную часть до запятой, слэша или скобок
     primary = re.split(r"[,/|(\[]", raw, maxsplit=1)[0]
     norm = normalize_text(primary)
-    # Убираем районы Вроцлава ("wroclaw krzyki" -> "wroclaw")
-    if norm.startswith("wroclaw"):
-        return "wroclaw"
+    # Убираем районы больших городов ("krakow podgorze" -> "krakow")
+    for city in _BIG_CITIES:
+        if norm == city or norm.startswith(f"{city} "):
+            return city
     if not norm or norm in _REMOTE_CITY_WORDS:
         return "remote" if work_format == "remote" else (norm or "polska")
     return norm

@@ -10,7 +10,7 @@ from typing import Any
 
 import requests
 
-from models import SourceCandidate, clean_whitespace, sanitize_log_text
+from models import SourceCandidate, clean_whitespace
 from sources import host_matches_excluded, normalize_http_url
 
 logger = logging.getLogger("design_jobs_radar")
@@ -103,11 +103,10 @@ def fetch_tavily_candidates(
         except Exception as exc:
             failed_queries += 1
             logger.warning(
-                "Tavily query %d/%d error (%s): %s",
+                "Tavily query %d/%d error (%s).",
                 idx + 1,
                 len(queries),
                 type(exc).__name__,
-                sanitize_log_text(exc)[:140],
             )
             continue
 

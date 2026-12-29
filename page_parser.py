@@ -31,7 +31,7 @@ from sources import host_matches_excluded, normalize_http_url, parse_iso_date, s
 logger = logging.getLogger("design_jobs_radar")
 logging.getLogger("trafilatura").setLevel(logging.ERROR)
 
-USER_AGENT = "DesignJobsRadar/1.0 (+https://github.com/whoismoonchek/design-jobs-radar)"
+USER_AGENT = "DesignJobsRadar/1.0"
 REQUEST_HEADERS = {
     "User-Agent": USER_AGENT,
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -597,7 +597,7 @@ def _extract_text_with_trafilatura(html_text: str, url: str) -> str:
 
 
 def _company_fallback_from_url(url: str) -> str:
-    """Возвращает чистый домен сайта компании без www. (например besta.wroc.pl)."""
+    """Возвращает чистый домен сайта компании без www. (например studio.example.pl)."""
     return (urlparse(url).netloc or "").lower().split(":", 1)[0].removeprefix("www.")
 
 

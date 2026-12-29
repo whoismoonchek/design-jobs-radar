@@ -1,5 +1,5 @@
 {
-  "_about": "Тонкие настройки design-jobs-radar: лимиты, фильтры, поисковые запросы. Город, язык и навыки меняются в settings.json. {city}, {city_en} и {radius} подставляются оттуда же.",
+  "_about": "Тонкие настройки design-jobs-radar: лимиты, фильтры, поисковые запросы. Город, язык и навыки берутся из личных настроек (см. README), города Польши лежат в cities.json. {city}, {city_en} и {radius} подставляются оттуда же.",
   "limits": {
     "min_hours_between_runs": 48,
     "max_age_days": 45,
@@ -38,47 +38,6 @@
     ]
   },
   "geography": {
-    "target_city": "Wrocław",
-    "target_radius_km": 26,
-    "target_coords": {
-      "lat": 51.1079,
-      "lon": 17.0385
-    },
-    "nearby_cities_26km": [
-      "Wrocław",
-      "Wroclaw",
-      "Breslau",
-      "Powiat wrocławski",
-      "Bielany Wrocławskie",
-      "Kobierzyce",
-      "Siechnice",
-      "Długołęka",
-      "Kąty Wrocławskie",
-      "Smolec",
-      "Pietrzykowice",
-      "Domasław",
-      "Wysoka",
-      "Kiełczów",
-      "Czernica",
-      "Święta Katarzyna",
-      "Żórawina",
-      "Miękinia",
-      "Oborniki Śląskie",
-      "Trzebnica",
-      "Oława",
-      "Jelcz-Laskowice",
-      "Oleśnica",
-      "Środa Śląska",
-      "Sobótka",
-      "Brzeg Dolny",
-      "Tyniec Mały",
-      "Biskupice Podgórne",
-      "Nowa Wieś Wrocławska",
-      "Radwanice",
-      "Mirków",
-      "Psary",
-      "Wisznia Mała"
-    ],
     "allowed_formats_in_target_area": [
       "office",
       "hybrid",
