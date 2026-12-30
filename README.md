@@ -1,4 +1,4 @@
-![Design Jobs Radar](docs/images/banner.png)
+![Design Jobs Radar](docs/images/banner.svg)
 
 English | [Русский](README.ru.md)
 
