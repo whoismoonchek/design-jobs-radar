@@ -1,8 +1,8 @@
-![Design Jobs Radar](docs/images/banner.svg)
+![design-jobs-radar](docs/images/banner.svg)
 
 English | [Русский](README.ru.md)
 
-**Design Jobs Radar looks for graphic design jobs in Poland once a week and sends the good ones to your Telegram.** It checks job sites and company websites, removes old and unsuitable offers, compares the rest with your skills and tells you what you're missing.
+**design-jobs-radar looks for graphic design jobs in Poland once a week and sends the good ones to your Telegram.** It checks job sites and company websites, removes old and unsuitable offers, compares the rest with your skills and tells you what you're missing.
 
 It's made for people starting out: internships, junior roles and jobs that ask for a couple of years of experience at most.
 
@@ -139,16 +139,16 @@ Curious what happens inside? Read [How it works](docs/HOW_IT_WORKS.md).
 
 I'm [whoismoonchek](https://github.com/whoismoonchek), a graphic designer. I built this bot with the help of AI for myself, and then made it usable for everyone.
 
-## The Design Radar family
+## The design-radar family
 
-Small free tools for designers, all by one person. They live together in [Design Radar](https://github.com/whoismoonchek/design-radar).
+Small free tools for designers, all by one person. They live together in [design-radar](https://github.com/whoismoonchek/design-radar).
 
 | | Project | What it does |
 |---|---|---|
-| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/design-jobs-radar.png" width="40" alt=""> | **[Design Jobs Radar](https://github.com/whoismoonchek/design-jobs-radar)** | Telegram bot: finds fresh graphic design jobs in Poland and compares them with your skills |
-| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/design-trends-radar.png" width="40" alt=""> | **[Design Trends Radar](https://github.com/whoismoonchek/design-trends-radar)** | Telegram bot: sums up the design week |
-| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/clienttime.png" width="40" alt=""> | **[ClientTime](https://github.com/whoismoonchek/clienttime)** | Windows app: shows what time it is for each of your clients |
-| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/dayflow.png" width="40" alt=""> | **[DayFlow](https://github.com/whoismoonchek/dayflow)** | Windows app: a calm calendar for daily tasks |
-| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/chat-folders-for-gemini.png" width="40" alt=""> | **[Chat Folders for Gemini](https://github.com/whoismoonchek/chat-folders-for-gemini)** | Firefox extension: folders for your Gemini chats |
+| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/design-jobs-radar.png" width="40" alt=""> | **[design-jobs-radar](https://github.com/whoismoonchek/design-jobs-radar)** | Telegram bot: finds fresh graphic design jobs in Poland and compares them with your skills |
+| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/design-trends-radar.png" width="40" alt=""> | **[design-trends-radar](https://github.com/whoismoonchek/design-trends-radar)** | Telegram bot: sums up the design week |
+| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/clienttime.png" width="40" alt=""> | **[clienttime](https://github.com/whoismoonchek/clienttime)** | Windows app: shows what time it is for each of your clients |
+| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/dayflow.png" width="40" alt=""> | **[dayflow](https://github.com/whoismoonchek/dayflow)** | Windows app: a calm calendar for daily tasks |
+| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/chat-folders-for-gemini.png" width="40" alt=""> | **[chat-folders-for-gemini](https://github.com/whoismoonchek/chat-folders-for-gemini)** | Firefox extension: folders for your Gemini chats |
 
 [MIT license](LICENSE)

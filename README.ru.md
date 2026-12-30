@@ -1,8 +1,8 @@
-![Design Jobs Radar](docs/images/banner.svg)
+![design-jobs-radar](docs/images/banner.svg)
 
 [English](README.md) | Русский
 
-**Design Jobs Radar раз в неделю ищет вакансии графического дизайнера в Польше и присылает подходящие в Telegram.** Он проверяет сайты вакансий и сайты самих компаний, убирает старое и неподходящее, сравнивает остальное с твоими навыками и говорит, чего не хватает.
+**design-jobs-radar раз в неделю ищет вакансии графического дизайнера в Польше и присылает подходящие в Telegram.** Он проверяет сайты вакансий и сайты самих компаний, убирает старое и неподходящее, сравнивает остальное с твоими навыками и говорит, чего не хватает.
 
 Он сделан для тех, кто начинает: стажировки, junior и вакансии, где просят максимум пару лет опыта.
 
@@ -139,16 +139,16 @@ GitHub не показывает сохранённые секреты. Держ
 
 Я [whoismoonchek](https://github.com/whoismoonchek), графический дизайнер. Сделал этого бота с помощью ИИ для себя, а потом переделал так, чтобы им мог пользоваться каждый.
 
-## Семья Design Radar
+## Семья design-radar
 
-Небольшие бесплатные инструменты для дизайнеров от одного автора. Все вместе они живут в [Design Radar](https://github.com/whoismoonchek/design-radar/blob/main/README.ru.md).
+Небольшие бесплатные инструменты для дизайнеров от одного автора. Все вместе они живут в [design-radar](https://github.com/whoismoonchek/design-radar/blob/main/README.ru.md).
 
 | | Проект | Что делает |
 |---|---|---|
-| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/design-jobs-radar.png" width="40" alt=""> | **[Design Jobs Radar](https://github.com/whoismoonchek/design-jobs-radar/blob/main/README.ru.md)** | Telegram-бот: ищет свежие вакансии графического дизайнера в Польше и сравнивает их с твоими навыками |
-| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/design-trends-radar.png" width="40" alt=""> | **[Design Trends Radar](https://github.com/whoismoonchek/design-trends-radar/blob/main/README.ru.md)** | Telegram-бот: собирает главное за неделю в дизайне |
-| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/clienttime.png" width="40" alt=""> | **[ClientTime](https://github.com/whoismoonchek/clienttime/blob/main/README.ru.md)** | Программа для Windows: показывает, сколько времени у каждого клиента |
-| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/dayflow.png" width="40" alt=""> | **[DayFlow](https://github.com/whoismoonchek/dayflow/blob/main/README.ru.md)** | Программа для Windows: спокойный календарь для дел на каждый день |
-| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/chat-folders-for-gemini.png" width="40" alt=""> | **[Chat Folders for Gemini](https://github.com/whoismoonchek/chat-folders-for-gemini/blob/main/README.ru.md)** | Расширение для Firefox: папки для чатов Gemini |
+| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/design-jobs-radar.png" width="40" alt=""> | **[design-jobs-radar](https://github.com/whoismoonchek/design-jobs-radar/blob/main/README.ru.md)** | Telegram-бот: ищет свежие вакансии графического дизайнера в Польше и сравнивает их с твоими навыками |
+| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/design-trends-radar.png" width="40" alt=""> | **[design-trends-radar](https://github.com/whoismoonchek/design-trends-radar/blob/main/README.ru.md)** | Telegram-бот: собирает главное за неделю в дизайне |
+| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/clienttime.png" width="40" alt=""> | **[clienttime](https://github.com/whoismoonchek/clienttime/blob/main/README.ru.md)** | Программа для Windows: показывает, сколько времени у каждого клиента |
+| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/dayflow.png" width="40" alt=""> | **[dayflow](https://github.com/whoismoonchek/dayflow/blob/main/README.ru.md)** | Программа для Windows: спокойный календарь для дел на каждый день |
+| <img src="https://raw.githubusercontent.com/whoismoonchek/design-radar/main/brand/icons/chat-folders-for-gemini.png" width="40" alt=""> | **[chat-folders-for-gemini](https://github.com/whoismoonchek/chat-folders-for-gemini/blob/main/README.ru.md)** | Расширение для Firefox: папки для чатов Gemini |
 
 [Лицензия MIT](LICENSE)
